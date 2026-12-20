@@ -1,0 +1,38 @@
+{
+  "name": "provider-balance-web",
+  "private": true,
+  "author": "K1ngLC",
+  "type": "module",
+  "scripts": {
+    "prepare:vben": "node scripts/prepare-vben.mjs",
+    "dev": "vite apps/web-antd",
+    "typecheck": "vue-tsc -p apps/web-antd/tsconfig.json --noEmit",
+    "build": "vite build apps/web-antd",
+    "test": "node --experimental-strip-types --test --test-isolation=none apps/web-antd/src/views/provider-balance/*.test.mts"
+  },
+  "dependencies": {
+    "@vben-core/design": "workspace:*",
+    "@vben-core/form-ui": "workspace:*",
+    "@vben-core/popup-ui": "workspace:*",
+    "@vben-core/shared": "workspace:*",
+    "@vben/locales": "workspace:*",
+    "@vben/plugins": "workspace:*",
+    "@vben/preferences": "workspace:*",
+    "@vben/tailwind-config": "workspace:*",
+    "ant-design-vue": "4.2.6",
+    "lucide-vue-next": "0.577.0",
+    "vue": "3.5.34",
+    "vue-router": "5.0.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.0",
+    "@types/node": "^24.0.0",
+    "@vben/tsconfig": "workspace:*",
+    "@vitejs/plugin-vue": "6.0.7",
+    "sass": "1.99.0",
+    "tailwindcss": "4.3.0",
+    "typescript": "6.0.3",
+    "vite": "8.0.13",
+    "vue-tsc": "3.3.1"
+  }
+}

@@ -1,0 +1,7 @@
+/.agent-tmp/
+/dist/
+/plugin/static/
+/web/.vben/
+/web/node_modules/
+/web/apps/web-antd/node_modules/
+/web/apps/web-antd/dist/

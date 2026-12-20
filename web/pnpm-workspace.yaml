@@ -1,0 +1,15 @@
+packages:
+  - .vben/internal/*
+  - .vben/packages/*
+  - .vben/packages/@core/*
+  - .vben/packages/@core/base/*
+  - .vben/packages/@core/ui-kit/*
+  - .vben/packages/effects/*
+nodeLinker: hoisted
+strictPeerDependencies: false
+verifyDepsBeforeRun: false
+overrides:
+  vue: 3.5.34
+  vue-router: 5.0.7
+  tailwindcss: 4.3.0
+  '@vue/shared': 3.5.34
