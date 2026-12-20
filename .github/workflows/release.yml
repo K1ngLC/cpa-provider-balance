@@ -184,5 +184,5 @@ jobs:
           test "$GITHUB_REF_NAME" = "v$VERSION"
           sha256sum --strict --check checksums.txt
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "供应商余额 $GITHUB_REF_NAME" --generate-notes --latest \
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --latest \
             "cpa-provider-balance_${VERSION}_linux_"{amd64,arm64}.zip checksums.txt
