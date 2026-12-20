@@ -1,0 +1,188 @@
+name: CPA 插件构建与发布
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: 校验插件版本
+    if: github.event.deleted != true
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 校验插件 ID、源码版本和发布标签
+        id: metadata
+        run: |
+          set -euo pipefail
+          plugin_id="$(awk -F'"' '/^[[:space:]]*pluginID[[:space:]]*=/ {print $2}' plugin/main.go)"
+          version="$(awk -F'"' '/^[[:space:]]*pluginVersion[[:space:]]*=/ {print $2}' plugin/main.go)"
+          if [[ "$plugin_id" != "cpa-provider-balance" ]]; then
+            echo "pluginID 与打包名称不一致" >&2
+            exit 1
+          fi
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "pluginVersion 必须是三段稳定版本号" >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "标签 $GITHUB_REF_NAME 与插件版本 $version 不匹配" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: 构建 Linux ${{ matrix.arch }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # CGO 共享库在各自的原生架构上编译和测试。
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+            machine: Advanced Micro Devices X86-64
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+            machine: AArch64
+    env:
+      CGO_ENABLED: '1'
+      GOTOOLCHAIN: local
+      GOCACHE: ${{ github.workspace }}/.agent-tmp/provider-balance-build/go
+      GOMODCACHE: ${{ github.workspace }}/.agent-tmp/provider-balance-build/gomod
+      ZIP_NAME: cpa-provider-balance_${{ needs.prepare.outputs.version }}_linux_${{ matrix.arch }}.zip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
+
+      - name: 安装固定版本的 pnpm
+        run: |
+          set -euo pipefail
+          prefix="$PWD/.agent-tmp/pnpm"
+          npm install --prefix "$prefix" --cache "$PWD/.agent-tmp/npm" \
+            --no-package-lock --no-audit --no-fund --ignore-scripts pnpm@12.23.0
+          echo "$prefix/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: 构建插件并运行前后端测试
+        run: |
+          set -euo pipefail
+          go version
+          node --version
+          pnpm --version
+          # Go 插件测试依赖前端构建生成的嵌入资源。
+          make build test-web
+          TMPDIR="$PWD/.agent-tmp/provider-balance-build/tmp" go test -race -mod=readonly ./...
+
+      - name: 校验动态库并打包
+        env:
+          LC_ALL: C
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          set -euo pipefail
+          so="dist/cpa-provider-balance.so"
+          header="$(readelf -h "$so")"
+          grep -Eq 'Class:[[:space:]]+ELF64' <<< "$header"
+          grep -Eq 'Type:[[:space:]]+DYN' <<< "$header"
+          test "$(sed -nE 's/^[[:space:]]*Machine:[[:space:]]*//p' <<< "$header")" = "$MACHINE"
+          nm -D --defined-only "$so" | awk '$3 == "cliproxy_plugin_init" { found = 1 } END { exit !found }'
+          glibc="$(readelf --version-info "$so" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 1)"
+          echo "$ZIP_NAME · $MACHINE · $glibc" >> "$GITHUB_STEP_SUMMARY"
+          zip -q -j "dist/$ZIP_NAME" "$so"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/${{ env.ZIP_NAME }}
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  package:
+    name: 汇总 CPA V1 商店包
+    needs: [prepare, build]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-*
+          merge-multiple: true
+          path: release
+
+      - name: 校验 ZIP 结构并生成 checksums.txt
+        working-directory: release
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          files=("cpa-provider-balance_${VERSION}_linux_"{amd64,arm64}.zip)
+          for file in "${files[@]}"; do
+            test "$(unzip -Z1 "$file")" = "cpa-provider-balance.so"
+            unzip -tq "$file"
+          done
+          sha256sum "${files[@]}" > checksums.txt
+          sha256sum --strict --check checksums.txt
+          sed 's/^/    /' checksums.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cpa-provider-balance-v1-${{ needs.prepare.outputs.version }}
+          path: |
+            release/cpa-provider-balance_${{ needs.prepare.outputs.version }}_linux_amd64.zip
+            release/cpa-provider-balance_${{ needs.prepare.outputs.version }}_linux_arm64.zip
+            release/checksums.txt
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    name: 创建 GitHub Release
+    needs: [prepare, package]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cpa-provider-balance-v1-${{ needs.prepare.outputs.version }}
+          path: release
+
+      - name: 复核并发布双架构插件包
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = "v$VERSION"
+          sha256sum --strict --check checksums.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "供应商余额 $GITHUB_REF_NAME" --generate-notes --latest \
+            "cpa-provider-balance_${VERSION}_linux_"{amd64,arm64}.zip checksums.txt
