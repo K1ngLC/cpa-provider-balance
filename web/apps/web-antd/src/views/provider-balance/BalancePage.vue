@@ -7,14 +7,16 @@ import { useVbenVxeGrid } from '@vben/plugins/vxe-table';
 import { updatePreferences, usePreferences } from '@vben/preferences';
 import { Alert, Button, Input, Pagination, Spin } from 'ant-design-vue';
 import {
-  ArrowRight, CircleHelp, ClipboardList, Database, KeyRound, ListFilter, LogOut, Moon,
+  ArrowRight, Bell, CircleHelp, ClipboardList, Database, KeyRound, ListFilter, LogOut, Mail, Moon,
   RefreshCw, Search, Settings2, Sun, WalletCards,
 } from 'lucide-vue-next';
 
 import logoUrl from '../../../../../../logo.jpg';
-import type { BalanceResult, General, Provider, Snapshot } from './model';
+import type { AlertSettings, BalanceResult, General, Provider, Snapshot } from './model';
 import { ApiError, createAPI } from './api';
 import Details from './Details.vue';
+import EmailSettings from './EmailSettings.vue';
+import NotificationSettings from './NotificationSettings.vue';
 import {
   adapterNames, dateText, defaultGeneral, paginateProviders, providerPageSize, running, searchProviders, shortName, statusText, totalAmount,
 } from './model';
@@ -58,7 +60,36 @@ const saveBusy = ref(false);
 const generalError = ref('');
 const generalBusy = ref(false);
 
+type AlertPanel = 'notifications' | 'email';
+const alertData = ref<AlertSettings>();
+const alertLoading = ref<AlertPanel>();
+const alertSaving = ref(false);
+const testingMail = ref(false);
+const alertError = ref('');
+const testMessage = ref('');
+const notifyForm = ref<InstanceType<typeof NotificationSettings>>();
+const mailForm = ref<InstanceType<typeof EmailSettings>>();
+const alertBusy = computed(() => alertSaving.value || testingMail.value);
+
+function clearAlertFeedback() {
+  alertError.value = '';
+  testMessage.value = '';
+}
+
+function resetAlertDrawer() {
+  alertData.value = undefined;
+  clearAlertFeedback();
+}
+
 const drawerClass = 'balance-drawer w-full sm:max-w-[540px]';
+const alertOptions = {
+  class: drawerClass,
+  closeOnClickModal: false,
+  onBeforeClose: () => !alertBusy.value,
+  onClosed: resetAlertDrawer,
+};
+const [NotificationDrawer, notificationApi] = useVbenDrawer({ ...alertOptions });
+const [EmailDrawer, emailApi] = useVbenDrawer({ ...alertOptions });
 const [DetailsDrawer, detailsApi] = useVbenDrawer({ footer: false, class: drawerClass });
 const [SettingsDrawer, settingsApi] = useVbenDrawer({
   class: drawerClass,
@@ -147,6 +178,12 @@ function logout(message = '') {
   void detailsApi.close();
   void settingsApi.close();
   void generalApi.close();
+  alertLoading.value = undefined;
+  alertSaving.value = false;
+  testingMail.value = false;
+  resetAlertDrawer();
+  void notificationApi.close();
+  void emailApi.close();
   accessError.value = message;
 }
 
@@ -321,6 +358,57 @@ async function saveConfig() {
   }
 }
 
+async function openAlerts(panel: AlertPanel) {
+  if (alertLoading.value || alertData.value) return;
+  const current = session;
+  alertLoading.value = panel;
+  try {
+    const data = await api.readAlerts();
+    if (current !== session) return;
+    clearAlertFeedback();
+    alertData.value = data;
+    (panel === 'email' ? emailApi : notificationApi).open();
+  } catch (err) {
+    if (!loseSession(err, current)) notice(errorText(err));
+  } finally {
+    if (current === session) alertLoading.value = undefined;
+  }
+}
+
+async function submitAlerts(action: AlertPanel | 'test') {
+  if (alertBusy.value || !alertData.value) return;
+  const current = session;
+  clearAlertFeedback();
+  testingMail.value = action === 'test';
+  alertSaving.value = !testingMail.value;
+  try {
+    if (action === 'notifications') {
+      if (!notifyForm.value) return;
+      await api.saveNotifications(notifyForm.value.read());
+    } else {
+      if (!mailForm.value) return;
+      const input = mailForm.value.read(action === 'test');
+      if (action === 'test') {
+        await api.testEmail(input);
+        if (current === session) testMessage.value = 'SMTP 服务器已接受测试邮件，请检查收件邮箱。设置尚未保存。';
+        return;
+      }
+      await api.saveEmail(input);
+    }
+    if (current !== session) return;
+    alertSaving.value = false;
+    await (action === 'email' ? emailApi : notificationApi).close();
+    if (current === session) notice(action === 'email' ? '邮箱设置已保存。' : '通知设置已保存。');
+  } catch (err) {
+    if (!loseSession(err, current)) alertError.value = errorText(err);
+  } finally {
+    if (current === session) {
+      testingMail.value = false;
+      alertSaving.value = false;
+    }
+  }
+}
+
 function openGeneral() {
   generalError.value = '';
   generalApi.open();
@@ -392,6 +480,12 @@ onBeforeUnmount(() => {
           <p>查看上游 API Key 供应商的余额，管理每个供应商的查询接口。</p>
         </div>
         <div v-if="signedIn" class="page-actions">
+          <Button class="inline-button" :loading="alertLoading === 'notifications'" :disabled="!!alertLoading" @click="openAlerts('notifications')">
+            <template #icon><Bell :size="16" /></template> 通知设置
+          </Button>
+          <Button class="inline-button" :loading="alertLoading === 'email'" :disabled="!!alertLoading" @click="openAlerts('email')">
+            <template #icon><Mail :size="16" /></template> 邮箱设置
+          </Button>
           <Button class="inline-button" @click="openGeneral"><template #icon><Settings2 :size="16" /></template> 全局设置</Button>
           <Button type="primary" class="inline-button" :disabled="!active || loading || refreshAllBusy" :loading="refreshAllBusy" @click="refreshAll">
             <template #icon><RefreshCw :size="15" /></template> 刷新余额
@@ -534,6 +628,7 @@ onBeforeUnmount(() => {
           </dl>
         </div>
         <Alert v-if="detail.state.error" type="warning" :message="detail.state.error" show-icon class="drawer-message" />
+        <Alert v-if="detail.notificationError" type="warning" :message="'通知发送失败 · ' + detail.notificationError" show-icon class="drawer-message" />
         <Details v-if="detail.state.result" :result="detail.state.result" />
         <div v-else class="empty-details">
           <span class="feature-icon"><WalletCards :size="21" /></span>
@@ -566,6 +661,28 @@ onBeforeUnmount(() => {
         <Button type="primary" :loading="saveBusy" :disabled="testBusy" @click="saveConfig">保存设置</Button>
       </template>
     </SettingsDrawer>
+
+    <NotificationDrawer title="通知设置" description="检测到余额或剩余额度达到阈值时立即通知"
+      header-class="drawer-header" content-class="drawer-content" footer-class="drawer-footer">
+      <NotificationSettings v-if="alertData" ref="notifyForm" :saved="alertData" :disabled="alertBusy" @changed="clearAlertFeedback" />
+      <Alert v-if="alertError" type="error" :message="alertError" show-icon class="drawer-message" />
+      <template #footer>
+        <Button :disabled="alertBusy" @click="notificationApi.close()">取消</Button>
+        <Button type="primary" :loading="alertSaving" @click="submitAlerts('notifications')">保存设置</Button>
+      </template>
+    </NotificationDrawer>
+
+    <EmailDrawer title="邮箱设置" description="配置用于余额提醒的 SMTP 发件账号和收件邮箱"
+      header-class="drawer-header" content-class="drawer-content" footer-class="drawer-footer">
+      <EmailSettings v-if="alertData" ref="mailForm" :saved="alertData" :disabled="alertBusy" @changed="clearAlertFeedback" />
+      <Alert v-if="alertError" type="error" :message="alertError" show-icon class="drawer-message" />
+      <Alert v-if="testMessage" type="success" :message="testMessage" show-icon class="drawer-message" />
+      <template #footer>
+        <Button :disabled="alertBusy" @click="emailApi.close()">取消</Button>
+        <Button :disabled="alertSaving" :loading="testingMail" @click="submitAlerts('test')">发送测试邮件</Button>
+        <Button type="primary" :loading="alertSaving" :disabled="testingMail" @click="submitAlerts('email')">保存设置</Button>
+      </template>
+    </EmailDrawer>
 
     <GeneralDrawer title="全局刷新设置" description="配置定时查询的默认间隔、超时与并发" header-class="drawer-header" content-class="drawer-content" footer-class="drawer-footer">
       <GeneralForm />

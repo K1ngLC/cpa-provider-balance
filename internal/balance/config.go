@@ -28,6 +28,25 @@ type General struct {
 	Concurrency     int `json:"concurrency" yaml:"concurrency"`
 }
 
+type NotificationSettings struct {
+	Method        string  `json:"method" yaml:"method"`
+	Currency      string  `json:"currency" yaml:"currency"`
+	Threshold     Decimal `json:"threshold" yaml:"threshold"`
+	MaxPerEpisode int     `json:"maxPerEpisode" yaml:"maxPerEpisode"`
+	Subject       string  `json:"subject" yaml:"subject"`
+	Body          string  `json:"body" yaml:"body"`
+}
+
+type EmailSettings struct {
+	Server    string `json:"server" yaml:"server"`
+	Port      int    `json:"port" yaml:"port"`
+	Username  string `json:"username" yaml:"username"`
+	Password  string `json:"-" yaml:"password,omitempty"`
+	Recipient string `json:"recipient" yaml:"recipient"`
+	Sender    string `json:"sender" yaml:"sender"`
+	Security  string `json:"security" yaml:"security"`
+}
+
 type ProviderConfig struct {
 	Alias           string        `json:"alias,omitempty" yaml:"alias,omitempty"`
 	Enabled         bool          `json:"enabled" yaml:"enabled"`
@@ -56,8 +75,10 @@ type CustomConfig struct {
 }
 
 type Settings struct {
-	General   General                   `json:"general" yaml:"general"`
-	Providers map[string]ProviderConfig `json:"providers" yaml:"providers"`
+	General       General                   `json:"general" yaml:"general"`
+	Notifications NotificationSettings      `json:"notifications" yaml:"notifications"`
+	Email         EmailSettings             `json:"email" yaml:"email"`
+	Providers     map[string]ProviderConfig `json:"providers" yaml:"providers"`
 
 	managementOrigin string
 }
@@ -77,6 +98,38 @@ func defaults(g General) General {
 		g.Concurrency = 3
 	}
 	return g
+}
+
+func defaultNotifications(n NotificationSettings) NotificationSettings {
+	if n.Method == "" {
+		n.Method = "off"
+	}
+	if n.Currency == "" {
+		n.Currency = "USD"
+	}
+	if n.Threshold == "" {
+		n.Threshold = "10"
+	}
+	if n.MaxPerEpisode == 0 {
+		n.MaxPerEpisode = 1
+	}
+	if n.Subject == "" {
+		n.Subject = "供应商余额提醒：[name]"
+	}
+	if n.Body == "" {
+		n.Body = "[name]（[url]）当前余额为 [amount]，已达到通知阈值。"
+	}
+	return n
+}
+
+func defaultEmail(e EmailSettings) EmailSettings {
+	if e.Port == 0 {
+		e.Port = 587
+	}
+	if e.Security == "" {
+		e.Security = "starttls"
+	}
+	return e
 }
 
 func ValidateGeneral(g General) error {
@@ -109,6 +162,8 @@ func LoadSettings(data []byte) (Settings, error) {
 		s.managementOrigin = strings.TrimSpace(os.Getenv(managementOriginEnv))
 	}
 	s.General = defaults(s.General)
+	s.Notifications = defaultNotifications(s.Notifications)
+	s.Email = defaultEmail(s.Email)
 	if err := ValidateGeneral(s.General); err != nil {
 		return Settings{}, err
 	}
@@ -117,6 +172,14 @@ func LoadSettings(data []byte) (Settings, error) {
 	}
 	if len(s.Providers) > MaxProviders {
 		return Settings{}, errors.New("供应商设置超过数量限制")
+	}
+	if err := ValidateNotifications(s.Notifications); err != nil {
+		return Settings{}, err
+	}
+	if s.Email != defaultEmail(EmailSettings{}) || s.Notifications.Method == "email" {
+		if err := validateEmail(s.Email, s.Notifications.Method == "email"); err != nil {
+			return Settings{}, err
+		}
 	}
 	for id, config := range s.Providers {
 		if !refPattern.MatchString(id) {

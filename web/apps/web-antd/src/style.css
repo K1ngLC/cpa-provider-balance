@@ -237,6 +237,33 @@ button:focus-visible, input:focus-visible {
 .field > small { font-weight: 400; }
 .field .ant-input-number, .field .ant-select { width: 100%; min-width: 0; font-weight: 400; }
 .field textarea { resize: vertical; }
+.template-input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 11px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font: inherit;
+  font-weight: 400;
+}
+.template-input:focus { border-color: var(--accent); outline: 2px solid var(--pale); }
+.template-input:disabled, .variable-button:disabled { opacity: .58; cursor: not-allowed; }
+.template-variables, .mail-preview { display: grid; gap: 8px; }
+.variable-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.variable-button {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--subtle);
+  background: var(--surface);
+  font-size: 12px;
+}
+.variable-button code { color: var(--accent); }
+.variable-button:hover:not(:disabled) { border-color: var(--accent); background: var(--pale); }
+.mail-preview { overflow-wrap: anywhere; border-radius: 10px; padding: 14px 16px; background: var(--shade); }
+.mail-preview p { white-space: pre-wrap; }
 .fixed-address { display: grid; gap: 3px; overflow-wrap: anywhere; }
 .fixed-address code { color: var(--accent); font-size: 13px; }
 .two-up { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
@@ -274,6 +301,7 @@ button:focus-visible, input:focus-visible {
   .balance-drawer.sm\:max-w-\[440px\] { width: 440px !important; }
 }
 @media (max-width: 980px) {
+  .page-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .topbar-inner, .workspace { width: calc(100% - 48px); }
   .table-wide { display: none; }
   .table-compact { display: block; }

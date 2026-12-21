@@ -1,5 +1,86 @@
 export type Adapter = '' | 'sub2api' | 'deepseek' | 'custom';
 
+export interface NotificationSettings {
+  method: 'off' | 'email';
+  currency: string;
+  threshold: string;
+  maxPerEpisode: number;
+  subject: string;
+  body: string;
+}
+
+export interface EmailSettings {
+  server: string;
+  port: number;
+  security: 'tls' | 'starttls';
+  username: string;
+  sender: string;
+  recipient: string;
+}
+
+export interface AlertSettings {
+  notifications: NotificationSettings;
+  email: EmailSettings;
+  passwordConfigured: boolean;
+}
+
+export type EmailInput = EmailSettings & { password?: string };
+
+export const templateFields = [
+  { token: '[name]', label: '供应商名称' },
+  { token: '[url]', label: '供应商 URL' },
+  { token: '[amount]', label: '当前金额' },
+];
+
+export function renderPreview(template: string, currency: string) {
+  const sample: Record<string, string> = {
+    '[name]': '示例供应商', '[url]': 'https://api.example.com', '[amount]': '2.50 ' + currency,
+  };
+  return template.replace(/\[(?:name|url|amount)\]/g, (key) => sample[key]!);
+}
+
+export function readNotifications(input: NotificationSettings): NotificationSettings {
+  const currency = input.currency.trim().toUpperCase();
+  const threshold = input.threshold.trim();
+  const subject = input.subject.trim();
+  if (!/^[A-Z][A-Z0-9_-]{1,11}$/.test(currency)) throw new Error('请填写有效币种，例如 USD 或 CNY。');
+  if (!/^\d+(\.\d+)?$/.test(threshold) || threshold.length > 72) throw new Error('请输入非负的金额阈值。');
+  if (!Number.isInteger(input.maxPerEpisode) || input.maxPerEpisode < 1 || input.maxPerEpisode > 20) {
+    throw new Error('通知次数须为 1 至 20 之间的整数。');
+  }
+  if (!subject || subject.length > 160 || /[\r\n]/.test(subject)) throw new Error('请填写有效的邮件主题。');
+  if (!input.body.trim() || input.body.length > 4000) throw new Error('请填写通知内容，最多 4000 个字符。');
+  for (const token of (subject + '\n' + input.body).match(/\[[a-zA-Z_][a-zA-Z0-9_]*\]/g) ?? []) {
+    if (!templateFields.some(field => field.token === token)) throw new Error('未知变量 ' + token + '，请使用下方的变量按钮。');
+  }
+  return { ...input, currency, threshold, subject };
+}
+
+export function readEmail(input: EmailSettings, saved: AlertSettings, password: string, clear: boolean): EmailInput {
+  const settings: EmailInput = {
+    ...input, server: input.server.trim(), username: input.username.trim(),
+    sender: input.sender.trim(), recipient: input.recipient.trim(),
+  };
+  if (!settings.server || /[/?#@\s]/.test(settings.server)) throw new Error('请填写 SMTP 主机名或 IP，不含协议和端口。');
+  if (!Number.isInteger(settings.port) || settings.port < 1 || settings.port > 65535) throw new Error('SMTP 端口须在 1 至 65535 之间。');
+  if (!settings.username) throw new Error('请填写邮箱账号。');
+  const address = /^[^\s@<>]+@[^\s@<>]+$/;
+  if (!address.test(settings.sender || settings.username)) throw new Error('账号不是邮箱地址时，请填写发件邮箱。');
+  if (!address.test(settings.recipient)) throw new Error('请填写有效的收件邮箱。');
+  if (clear) {
+    if (saved.notifications.method === 'email') throw new Error('清除密码前请先关闭邮箱通知。');
+    settings.password = '';
+  } else if (password) {
+    settings.password = password;
+  } else if (!saved.passwordConfigured) {
+    throw new Error('请填写邮箱密码或 SMTP 授权码。');
+  } else if (settings.server !== saved.email.server || settings.port !== saved.email.port ||
+    settings.security !== saved.email.security || settings.username !== saved.email.username) {
+    throw new Error('更换 SMTP 服务器、端口、加密方式或账号后，请重新填写密码。');
+  }
+  return settings;
+}
+
 export interface General {
   intervalMinutes: number;
   timeoutSeconds: number;
@@ -80,6 +161,7 @@ export interface Provider {
   groups: { provider: string; name: string; disabled?: boolean }[];
   keys: { ref: string; label: string; disabled?: boolean }[];
   config: ProviderConfig;
+  notificationError?: string;
   state: {
     status: QueryStatus;
     result?: BalanceResult;

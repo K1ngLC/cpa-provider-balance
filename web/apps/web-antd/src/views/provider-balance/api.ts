@@ -1,4 +1,6 @@
-import type { BalanceResult, General, ProviderConfig, Snapshot } from './model';
+import type {
+  AlertSettings, BalanceResult, EmailInput, General, NotificationSettings, ProviderConfig, Snapshot,
+} from './model';
 
 const plugin = '/v0/management/plugins/cpa-provider-balance/';
 const config = '/v8/management/config/plugins/configs/cpa-provider-balance/balance/';
@@ -45,6 +47,17 @@ export function createAPI(getKey: () => string) {
       const validated = await request<ProviderConfig>(plugin + 'provider', 'POST', { id, config: settings });
       return request(config + 'providers/' + encodeURIComponent(id), 'PUT', validated);
     },
+    readAlerts: () => request<AlertSettings>(plugin + 'alert-settings'),
+    async saveNotifications(settings: NotificationSettings) {
+      const validated = await request<NotificationSettings>(plugin + 'notifications', 'POST', settings);
+      return request(config + 'notifications', 'PUT', validated);
+    },
+    async saveEmail(settings: EmailInput) {
+      await request(plugin + 'email', 'POST', settings);
+      // 省略密码时 PATCH 保留原值，清除密码时提交显式空串。
+      return request(config + 'email', 'PATCH', settings);
+    },
+    testEmail: (settings: EmailInput) => request(plugin + 'test-email', 'POST', settings),
     async saveGeneral(settings: General) {
       const validated = await request<General>(plugin + 'settings', 'POST', settings);
       return request(config + 'general', 'PUT', validated);

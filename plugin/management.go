@@ -36,6 +36,7 @@ type route struct {
 var methods = map[string]string{
 	"providers": "GET", "balances": "GET", "sync": "POST", "test": "POST",
 	"refresh": "POST", "refresh-one": "POST", "settings": "POST", "provider": "POST",
+	"alert-settings": "GET", "notifications": "POST", "email": "POST", "test-email": "POST",
 }
 
 func registration() (any, error) {
@@ -157,6 +158,30 @@ func handle(req managementRequest) managementResponse {
 			if err == nil {
 				return jsonResponse(200, result)
 			}
+		}
+	case "alert-settings":
+		return jsonResponse(200, svc.AlertSettings())
+	case "notifications":
+		var settings balance.NotificationSettings
+		if !decode(req.Body, &settings) {
+			return problem(400, "通知设置格式错误")
+		}
+		err = svc.ValidateAlert(settings)
+		if err == nil {
+			return jsonResponse(200, settings)
+		}
+	case "email", "test-email":
+		var input balance.EmailInput
+		if !decode(req.Body, &input) {
+			return problem(400, "邮箱设置格式错误")
+		}
+		if name == "test-email" {
+			err = svc.TestEmail(ctx, input)
+		} else {
+			err = svc.ValidateEmail(input)
+		}
+		if err == nil {
+			return jsonResponse(200, map[string]bool{"ok": true})
 		}
 	case "settings":
 		var general balance.General

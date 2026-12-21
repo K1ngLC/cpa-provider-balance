@@ -21,8 +21,9 @@ const manualCooldown = 5 * time.Second
 
 type ProviderView struct {
 	Provider
-	Config ProviderConfig `json:"config"`
-	State  State          `json:"state"`
+	Config            ProviderConfig `json:"config"`
+	State             State          `json:"state"`
+	NotificationError string         `json:"notificationError,omitempty"`
 }
 
 type Snapshot struct {
@@ -36,6 +37,7 @@ type providerEntry struct {
 	state    State
 	job      *job
 	manualAt time.Time
+	notice   notificationState
 }
 
 type job struct {
@@ -51,26 +53,33 @@ type providerSync struct {
 }
 
 type Service struct {
-	mu       sync.Mutex
-	rows     map[string]*providerEntry
-	config   Settings
-	syncedAt *time.Time
-	stop     context.CancelFunc
-	ctx      context.Context
-	wg       sync.WaitGroup
-	client   *http.Client
-	syncing  *providerSync
-	syncAt   time.Time
-	running  int
-	closed   bool
+	mu          sync.Mutex
+	rows        map[string]*providerEntry
+	config      Settings
+	syncedAt    *time.Time
+	stop        context.CancelFunc
+	ctx         context.Context
+	wg          sync.WaitGroup
+	client      *http.Client
+	syncing     *providerSync
+	syncAt      time.Time
+	running     int
+	closed      bool
+	mailSlots   chan struct{}
+	mailTesting bool
+	mailTestAt  time.Time
+	sendMail    func(context.Context, EmailSettings, string, string) error
 }
 
 func NewService(config Settings) *Service {
 	config.General = defaults(config.General)
+	config.Notifications = defaultNotifications(config.Notifications)
+	config.Email = defaultEmail(config.Email)
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{
 		rows: make(map[string]*providerEntry), config: config,
 		ctx: ctx, stop: cancel, client: buildClient(20 * time.Second),
+		mailSlots: make(chan struct{}, 3), sendMail: sendSMTP,
 	}
 	s.wg.Add(1)
 	go s.run()
@@ -100,6 +109,8 @@ func (s *Service) run() {
 
 func (s *Service) Reconfigure(config Settings) {
 	config.General = defaults(config.General)
+	config.Notifications = defaultNotifications(config.Notifications)
+	config.Email = defaultEmail(config.Email)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -122,6 +133,14 @@ func (s *Service) Reconfigure(config Settings) {
 	now := time.Now().UTC()
 	for id, entry := range s.rows {
 		prev, next := s.config.Providers[id], config.Providers[id]
+		if s.config.Notifications != config.Notifications || s.config.Email != config.Email {
+			entry.notice.stop()
+			oldNotice, newNotice := s.config.Notifications, config.Notifications
+			if oldNotice.Method != newNotice.Method || oldNotice.Threshold != newNotice.Threshold ||
+				oldNotice.Currency != newNotice.Currency {
+				entry.notice.sent = 0
+			}
+		}
 		if !equalQuery(prev, next) {
 			clearJob(entry)
 			entry.state = State{}
@@ -148,6 +167,8 @@ func equalQuery(a, b ProviderConfig) bool {
 }
 
 func clearJob(entry *providerEntry) {
+	entry.notice.stop()
+	entry.notice.sent = 0
 	if entry.job != nil {
 		entry.job.cancel()
 		entry.job = nil
@@ -224,7 +245,7 @@ func (s *Service) Snapshot() Snapshot {
 		for i := range p.Keys {
 			p.Keys[i].secret = ""
 		}
-		out.Providers = append(out.Providers, ProviderView{Provider: p, Config: cfg, State: state})
+		out.Providers = append(out.Providers, ProviderView{Provider: p, Config: cfg, State: state, NotificationError: entry.notice.lastError})
 	}
 	slices.SortFunc(out.Providers, func(a, b ProviderView) int {
 		if c := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
@@ -413,6 +434,7 @@ func (s *Service) query(j *job, timeout time.Duration) {
 	} else {
 		entry.state.Status, entry.state.Error = "ok", ""
 		entry.state.Result, entry.state.UpdatedAt = result, &now
+		s.checkNotificationLocked(entry, result)
 	}
 }
 

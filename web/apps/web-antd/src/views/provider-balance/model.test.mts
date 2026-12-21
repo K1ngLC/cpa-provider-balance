@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { amount, paginateProviders, parseHeaderLines, providerPageSize, searchProviders, statusText, sub2URL, totalAmount } from './model.ts';
-import type { Provider } from './model.ts';
+import {
+  amount, paginateProviders, parseHeaderLines, providerPageSize, readEmail, readNotifications,
+  renderPreview, searchProviders, statusText, sub2URL, totalAmount,
+} from './model.ts';
+import type { AlertSettings, Provider } from './model.ts';
 
 const row: Provider = {
   id: 'example',
@@ -59,4 +62,45 @@ test('Sub2API 地址拼接与静态请求头', () => {
   });
   assert.throws(() => parseHeaderLines('X-Region: cn\nx-region: us'));
   assert.throws(() => parseHeaderLines('Invalid'));
+});
+
+const alerts: AlertSettings = {
+  notifications: {
+    method: 'off', currency: 'USD', threshold: '10', maxPerEpisode: 1,
+    subject: '[name]', body: '[url] [amount]',
+  },
+  email: {
+    server: 'smtp.example.invalid', port: 587, security: 'starttls',
+    username: 'sender@example.invalid', sender: '', recipient: 'receiver@example.invalid',
+  },
+  passwordConfigured: true,
+};
+
+test('通知阈值保留精度，限制次数并预览模板变量', () => {
+  const input = { ...alerts.notifications, currency: ' usd ', threshold: '0.00000000000000001' };
+  assert.deepEqual(readNotifications(input), { ...input, currency: 'USD' });
+  assert.equal(readNotifications({ ...input, threshold: '0' }).threshold, '0');
+  assert.equal(renderPreview('[name] [url] [amount]', 'CNY'), '示例供应商 https://api.example.com 2.50 CNY');
+  for (const threshold of ['-1', '1e2', '', '0.']) {
+    assert.throws(() => readNotifications({ ...input, threshold }), /非负/);
+  }
+  for (const maxPerEpisode of [0, 1.5, 21]) {
+    assert.throws(() => readNotifications({ ...input, maxPerEpisode }), /1 至 20/);
+  }
+  assert.throws(() => readNotifications({ ...input, body: '[unknown]' }), /未知变量/);
+});
+
+test('邮箱密码留空时保留，显式清除和更换账号时单独校验', () => {
+  const draft = { ...alerts.email };
+  assert.equal('password' in readEmail(draft, alerts, '', false), false);
+  assert.equal(readEmail(draft, alerts, 'test-value', false).password, 'test-value');
+  assert.equal(readEmail(draft, alerts, '', true).password, '');
+  const enabled = { ...alerts, notifications: { ...alerts.notifications, method: 'email' as const } };
+  assert.throws(() => readEmail(draft, enabled, '', true), /先关闭邮箱通知/);
+  assert.throws(() => readEmail(draft, { ...alerts, passwordConfigured: false }, '', false), /授权码/);
+  assert.throws(() => readEmail({ ...draft, port: 0 }, alerts, '', false), /端口/);
+  assert.throws(() => readEmail({ ...draft, recipient: 'invalid' }, alerts, '', false), /收件邮箱/);
+  for (const change of [{ server: 'other.invalid' }, { port: 465 }, { security: 'tls' as const }, { username: 'other@example.invalid' }]) {
+    assert.throws(() => readEmail({ ...draft, ...change }, alerts, '', false), /重新填写密码/);
+  }
 });

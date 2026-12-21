@@ -147,6 +147,53 @@ func TestSavedManagementOriginAffectsSync(t *testing.T) {
 	}
 }
 
+func TestManagementAlertRoutes(t *testing.T) {
+	t.Cleanup(shutdown)
+	config := `balance:
+  email:
+    server: smtp.example.invalid
+    username: sender@example.invalid
+    recipient: receiver@example.invalid
+    password: local-mail-fixture
+`
+	raw, err := json.Marshal(map[string][]byte{"config_yaml": []byte(config)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dispatch("plugin.register", raw); err != nil {
+		t.Fatal(err)
+	}
+	call := func(name, body string, status int) []byte {
+		t.Helper()
+		method := http.MethodPost
+		if body == "" {
+			method = http.MethodGet
+		}
+		response := handle(managementRequest{Method: method, Path: apiPrefix + name, Body: []byte(body)})
+		if response.StatusCode != status || bytes.Contains(response.Body, []byte("local-mail-fixture")) ||
+			bytes.Contains(response.Body, []byte(`"password":`)) {
+			t.Fatalf("%s 状态异常或响应包含密码，HTTP %d", name, response.StatusCode)
+		}
+		return response.Body
+	}
+	var saved balance.AlertSettings
+	if err := json.Unmarshal(call("alert-settings", "", 200), &saved); err != nil || !saved.PasswordConfigured || saved.Email.Port != 587 {
+		t.Fatal("邮箱设置应返回密码配置状态和默认端口")
+	}
+	for _, name := range []string{"providers", "balances"} {
+		snapshot := call(name, "", 200)
+		if bytes.Contains(snapshot, []byte(`"notifications"`)) || bytes.Contains(snapshot, []byte(`"email"`)) {
+			t.Fatal("余额快照不应包含邮件设置")
+		}
+	}
+	email := `{"server":"smtp.example.invalid","port":587,"username":"sender@example.invalid","recipient":"receiver@example.invalid","security":"starttls"}`
+	call("email", email, 200)
+	call("test-email", strings.Replace(email, "587", "0", 1), 422)
+	rule := `{"method":"email","currency":"USD","threshold":"10","maxPerEpisode":1,"subject":"[name]","body":"[amount]"}`
+	call("notifications", rule, 200)
+	call("notifications", strings.Replace(rule, "[amount]", "[unknown]", 1), 422)
+}
+
 func TestManagementMenuDescribesBalancePanel(t *testing.T) {
 	resources, err := resourceRoutes()
 	if err != nil {
