@@ -98,9 +98,33 @@ func endpointFor(provider Provider, cfg ProviderConfig) (*url.URL, error) {
 		if u.RawQuery != "" || u.ForceQuery {
 			return nil, errors.New("查询 URL 不能在地址中包含查询参数")
 		}
-		return u, nil
+		if cfg.Adapter != AdapterNewAPI {
+			return u, nil
+		}
+		base = u
 	}
 	switch cfg.Adapter {
+	case AdapterNewAPI:
+		path := strings.TrimRight(base.Path, "/")
+		if strings.HasSuffix(strings.ToLower(path), "/v1") {
+			path = strings.TrimRight(path[:len(path)-len("/v1")], "/")
+		}
+		if base.RawQuery != "" || base.ForceQuery || base.RawPath != "" || strings.Contains(path, "\\") {
+			return nil, errors.New("NewAPI 站点地址不能包含查询参数或编码路径")
+		}
+		lower := strings.ToLower(path)
+		for _, segment := range strings.Split(lower, "/") {
+			if segment == "." || segment == ".." || segment == "v1" {
+				return nil, errors.New("请填写 NewAPI 站点地址，去掉 /v1 和模型接口路径")
+			}
+		}
+		for _, suffix := range []string{"/completions", "/embeddings", "/models", "/responses", "/api/user/self", "/api/status"} {
+			if strings.HasSuffix(lower, suffix) {
+				return nil, errors.New("请填写 NewAPI 站点地址，去掉模型或余额接口路径")
+			}
+		}
+		base.Path = path + "/api/user/self"
+		return base, nil
 	case AdapterSub2API:
 		path := "/v1/usage"
 		if strings.HasSuffix(basePath, "/v1") {
@@ -140,6 +164,9 @@ func Query(ctx context.Context, client *http.Client, provider Provider, cfg Prov
 		}
 		return parseCustom(raw, *cfg.Custom)
 	}
+	if cfg.Adapter == AdapterNewAPI {
+		return queryNewAPI(ctx, client, u, cfg)
+	}
 	if cfg.Adapter != AdapterSub2API && cfg.Adapter != AdapterDeepSeek {
 		return nil, errors.New("尚未手动选择支持的查询适配器")
 	}
@@ -164,6 +191,83 @@ func Query(ctx context.Context, client *http.Client, provider Provider, cfg Prov
 		return result, err
 	}
 	return parseDeepSeek(raw)
+}
+
+func queryNewAPI(ctx context.Context, client *http.Client, accountURL *url.URL, cfg ProviderConfig) (*Result, error) {
+	if cfg.NewAPIToken == "" {
+		return nil, errors.New("请填写 NewAPI 安全令牌")
+	}
+	raw, err := doJSON(ctx, client, http.MethodGet, accountURL.String(), cfg.NewAPIToken,
+		map[string]string{"New-Api-User": cfg.NewAPIUserID}, nil, "bearer", "")
+	if err != nil {
+		return nil, fmt.Errorf("NewAPI 账户查询失败：%w", err)
+	}
+	if raw["success"] != true {
+		return nil, errors.New("NewAPI 账户查询失败，请检查用户 ID、安全令牌和账户状态")
+	}
+	account := object(raw["data"])
+	if account == nil {
+		return nil, ErrFormat
+	}
+	if value, present := account["id"]; present {
+		userID, ok := newAPIInteger(value)
+		if !ok || string(userID) != cfg.NewAPIUserID {
+			return nil, errors.New("NewAPI 返回的用户 ID 与配置不一致")
+		}
+	}
+	quota, quotaOK := newAPIInteger(account["quota"])
+	used, usedOK := newAPIInteger(account["used_quota"])
+	requests, countOK := newAPIInteger(account["request_count"])
+	if !quotaOK || !usedOK || !countOK || strings.HasPrefix(string(used), "-") || strings.HasPrefix(string(requests), "-") {
+		return nil, errors.New("NewAPI 账户接口缺少有效的剩余额度、累计用量或请求次数")
+	}
+
+	// 公开状态接口只用于读取站点换算比例，不传递账户的任何鉴权头。
+	statusURL := *accountURL
+	statusURL.Path = strings.TrimSuffix(accountURL.Path, "/api/user/self") + "/api/status"
+	status, err := doJSON(ctx, client, http.MethodGet, statusURL.String(), "", nil, nil, "none", "")
+	if err != nil {
+		return nil, fmt.Errorf("NewAPI 站点状态查询失败：%w", err)
+	}
+	if status["success"] != true {
+		return nil, errors.New("NewAPI 站点状态查询失败，请检查站点地址和接口版本")
+	}
+	perUnit, ok := decimal(object(status["data"])["quota_per_unit"])
+	if !ok || ratio(perUnit).Sign() <= 0 {
+		return nil, errors.New("NewAPI 站点的 quota_per_unit 必须为有效正数")
+	}
+	// quota 已经是剩余额度，累计用量仅在详情中展示。
+	return &Result{
+		Kind:    AdapterNewAPI,
+		Wallets: []Wallet{{Currency: "USD", Total: newAPIAmount(quota, perUnit)}},
+		Usage:   &AccountUsage{Currency: "USD", Used: newAPIAmount(used, perUnit), RequestCount: string(requests)},
+	}, nil
+}
+
+func newAPIInteger(value any) (Decimal, bool) {
+	d, ok := decimal(value)
+	if !ok {
+		return "", false
+	}
+	n := ratio(d)
+	if !n.IsInt() {
+		return "", false
+	}
+	return Decimal(n.Num().String()), true
+}
+
+func newAPIAmount(quota, perUnit Decimal) Decimal {
+	value := new(big.Rat).Quo(ratio(quota), ratio(perUnit))
+	if places, exact := value.FloatPrec(); exact {
+		return Decimal(value.FloatString(places))
+	}
+	// 循环小数按原方向截断，避免舍入后跨过列表的分位或把极小余额显示为零。
+	places := 18 + max(0, len(value.Denom().String())-len(value.Num().String()))
+	scale := tenTo(places)
+	n := new(big.Int).Mul(value.Num(), scale)
+	n.Quo(n, value.Denom())
+	text := new(big.Rat).SetFrac(n, scale).FloatString(places)
+	return Decimal(strings.TrimRight(strings.TrimRight(text, "0"), "."))
 }
 
 func object(value any) map[string]any {

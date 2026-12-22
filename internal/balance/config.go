@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -16,6 +17,7 @@ const (
 	MaxProviders    = 1000
 	AdapterSub2API  = "sub2api"
 	AdapterDeepSeek = "deepseek"
+	AdapterNewAPI   = "newapi"
 	AdapterCustom   = "custom"
 
 	defaultManagementOrigin = "http://127.0.0.1:8317"
@@ -56,6 +58,14 @@ type ProviderConfig struct {
 	Endpoint        string        `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
 	IntervalMinutes int           `json:"intervalMinutes,omitempty" yaml:"intervalMinutes,omitempty"`
 	Custom          *CustomConfig `json:"custom,omitempty" yaml:"custom,omitempty"`
+	// NewAPI 使用独立的用户级安全令牌。JSON 序列化时始终排除令牌，避免出现在管理响应。
+	NewAPIUserID string `json:"newApiUserId,omitempty" yaml:"newApiUserId,omitempty"`
+	NewAPIToken  string `json:"-" yaml:"newApiToken,omitempty"`
+}
+
+type ProviderInput struct {
+	ProviderConfig
+	NewAPIToken *string `json:"newApiToken,omitempty"`
 }
 
 type CustomConfig struct {
@@ -85,6 +95,7 @@ type Settings struct {
 
 var refPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var envPattern = regexp.MustCompile(`^CPA_BALANCE_KEY_[A-Z0-9_]{1,64}$`)
+var newAPITokenPattern = regexp.MustCompile(`^[!-~]+$`)
 var safeHeader = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9-]{0,79}$")
 
 func defaults(g General) General {
@@ -199,6 +210,9 @@ func validateConfigFields(cfg ProviderConfig) error {
 		(cfg.KeyRef != "" && cfg.KeyEnv != "") {
 		return errors.New("供应商名称或查询凭证引用无效")
 	}
+	if cfg.Adapter != AdapterNewAPI && (cfg.NewAPIUserID != "" || cfg.NewAPIToken != "") {
+		return errors.New("仅 NewAPI 适配器支持用户 ID 和安全令牌")
+	}
 	if cfg.IntervalMinutes < 0 || cfg.IntervalMinutes > 1440 {
 		return errors.New("刷新间隔必须在 1 至 1440 分钟之间，0 表示继承全局设置")
 	}
@@ -217,6 +231,20 @@ func validateConfigFields(cfg ProviderConfig) error {
 	case AdapterDeepSeek:
 		if cfg.Custom != nil || cfg.Endpoint != "" {
 			return errors.New("DeepSeek 使用官方固定余额接口")
+		}
+	case AdapterNewAPI:
+		if cfg.Custom != nil || cfg.KeyRef != "" || cfg.KeyEnv != "" {
+			return errors.New("NewAPI 仅使用独立安全令牌")
+		}
+		userID, err := strconv.ParseUint(cfg.NewAPIUserID, 10, 63)
+		if err != nil || userID == 0 || strconv.FormatUint(userID, 10) != cfg.NewAPIUserID {
+			return errors.New("请填写有效的 NewAPI 用户 ID")
+		}
+		if len(cfg.NewAPIToken) > 4096 || (cfg.NewAPIToken != "" && !newAPITokenPattern.MatchString(cfg.NewAPIToken)) {
+			return errors.New("请只填写 NewAPI 安全令牌，不要包含空格或 Bearer 前缀")
+		}
+		if cfg.Enabled && cfg.NewAPIToken == "" {
+			return errors.New("请填写 NewAPI 安全令牌")
 		}
 	case AdapterCustom:
 		if cfg.Custom == nil || cfg.Endpoint == "" {
@@ -306,6 +334,12 @@ func isCredentialHeader(name string) bool {
 }
 
 func selectKey(p Provider, cfg ProviderConfig) (string, error) {
+	if cfg.Adapter == AdapterNewAPI {
+		if cfg.NewAPIToken == "" {
+			return "", errors.New("找不到 NewAPI 安全令牌，请在供应商设置中填写")
+		}
+		return cfg.NewAPIToken, nil
+	}
 	if cfg.Adapter == AdapterCustom && cfg.Custom != nil && cfg.Custom.Auth == "none" {
 		return "", nil
 	}

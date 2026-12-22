@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { createAPI } from './api.ts';
+
 import {
-  amount, paginateProviders, parseHeaderLines, providerPageSize, readEmail, readNotifications,
+  amount, newAPISiteURL, paginateProviders, parseHeaderLines, providerPageSize, readEmail, readNewAPI, readNotifications,
   renderPreview, searchProviders, statusText, sub2URL, totalAmount,
 } from './model.ts';
 import type { AlertSettings, Provider } from './model.ts';
@@ -51,6 +53,62 @@ test('分页每页十条，最后一页不足十条时保留余项', () => {
   assert.equal(paginateProviders(rows.slice(0, 10), 2).page, 1);
   assert.equal(paginateProviders(rows.slice(0, 11), 3).page, 2);
   assert.deepEqual(paginateProviders([], 3), { page: 1, first: 0, last: 0, rows: [] });
+});
+
+test('NewAPI 站点地址与独立令牌配置', () => {
+  assert.equal(newAPISiteURL('https://example.invalid/gateway/v1/'), 'https://example.invalid/gateway');
+  assert.equal(newAPISiteURL('https://example.invalid'), 'https://example.invalid');
+  const newRow: Provider = {
+    ...row, newApiTokenConfigured: true,
+    config: { adapter: 'newapi', enabled: true, newApiUserId: '42' },
+  };
+  const config = { enabled: true, alias: '线上', intervalMinutes: 0 };
+  assert.deepEqual(readNewAPI(config, newRow, '42', '', '', false), {
+    ...config, adapter: 'newapi', newApiUserId: '42', endpoint: '',
+  });
+  assert.equal(readNewAPI(config, newRow, '42', '', 'replacement-token', false).newApiToken, 'replacement-token');
+  const clear = readNewAPI({ ...config, enabled: false }, newRow, '42', '', '', true);
+  assert.equal(clear.newApiToken, '');
+  assert.equal(clear.enabled, false);
+  for (const userID of ['', '0', '-1', '1.0', '9223372036854775808']) {
+    assert.throws(() => readNewAPI(config, newRow, userID, '', '', false), /用户 ID/);
+  }
+  assert.throws(() => readNewAPI(config, { ...newRow, newApiTokenConfigured: false }, '42', '', '', false), /安全令牌/);
+  assert.throws(() => readNewAPI(config, newRow, '43', '', '', false), /更换 NewAPI/);
+  for (const site of ['https://example.invalid', 'https://example.invalid/v1/']) {
+    assert.equal('newApiToken' in readNewAPI(config, newRow, '42', site, '', false), false);
+  }
+  assert.throws(() => readNewAPI(config, newRow, '42', 'https://example.invalid/other', '', false), /更换 NewAPI/);
+  assert.throws(() => readNewAPI(config, newRow, '42', '', 'Bearer token', false), /Bearer/);
+  assert.throws(() => readNewAPI(config, newRow, '42', '', '', true), /停用查询/);
+});
+
+test('NewAPI 令牌保留用 PATCH，替换、清除和切换适配器使用 PUT', async (t) => {
+  const calls: { method: string; body: Record<string, unknown> }[] = [];
+  const api = createAPI(() => 'fixture-management');
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    if (url.endsWith('/provider')) {
+      const validated = { ...body.config };
+      delete validated.newApiToken;
+      if (validated.alias === 'invalid') return Response.json({ message: '校验失败' }, { status: 422 });
+      return Response.json(validated);
+    }
+    assert.ok(url.endsWith('/providers/example'));
+    calls.push({ method: init.method!, body });
+    return Response.json({ ok: true });
+  });
+  const settings = { adapter: 'newapi' as const, newApiUserId: '42', alias: '', enabled: true, intervalMinutes: 0, endpoint: '' };
+  await api.saveProvider(row.id, settings);
+  await api.saveProvider(row.id, { ...settings, newApiToken: 'fixture-new' });
+  await api.saveProvider(row.id, { ...settings, enabled: false, newApiToken: '' });
+  await api.saveProvider(row.id, { enabled: false, adapter: 'sub2api' });
+  await assert.rejects(api.saveProvider(row.id, { ...settings, alias: 'invalid' }), /校验失败/);
+  assert.deepEqual(calls.map(call => call.method), ['PATCH', 'PUT', 'PUT', 'PUT']);
+  assert.deepEqual(calls[0]!.body, settings);
+  assert.equal(calls[1]!.body.newApiToken, 'fixture-new');
+  assert.equal(calls[2]!.body.newApiToken, '');
+  assert.deepEqual(calls[3]!.body, { enabled: false, adapter: 'sub2api' });
 });
 
 test('Sub2API 地址拼接与静态请求头', () => {

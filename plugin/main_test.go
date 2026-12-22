@@ -194,6 +194,68 @@ func TestManagementAlertRoutes(t *testing.T) {
 	call("notifications", strings.Replace(rule, "[amount]", "[unknown]", 1), 422)
 }
 
+func TestNewAPIManagementDoesNotEchoTokens(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/user/self":
+			if r.Header.Get("Authorization") != "Bearer fixture-saved" || r.Header.Get("New-Api-User") != "42" {
+				t.Error("留空测试时应使用该供应商已保存的令牌")
+			}
+			_, _ = fmt.Fprint(w, `{"success":true,"data":{"id":42,"quota":0,"used_quota":7,"request_count":4,"email":"fixture-private"}}`)
+		case "/api/status":
+			_, _ = fmt.Fprint(w, `{"success":true,"data":{"quota_per_unit":10}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	svc := balance.NewService(balance.Settings{Providers: map[string]balance.ProviderConfig{
+		"example": {Adapter: balance.AdapterNewAPI, NewAPIUserID: "42", NewAPIToken: "fixture-saved"},
+	}})
+	runtimeState.Lock()
+	runtimeState.service = svc
+	runtimeState.Unlock()
+	t.Cleanup(shutdown)
+	if err := svc.ReplaceRows([]balance.Provider{{ID: "example", BaseURL: server.URL + "/v1"}}); err != nil {
+		t.Fatal(err)
+	}
+	call := func(name, config string, expected int) []byte {
+		t.Helper()
+		req := managementRequest{Method: http.MethodGet, Path: apiPrefix + name}
+		if config != "" {
+			req.Method = http.MethodPost
+			req.Body = []byte(`{"id":"example","config":` + config + `}`)
+		}
+		res := handle(req)
+		if res.StatusCode != expected || bytes.Contains(res.Body, []byte("fixture-")) || bytes.Contains(res.Body, []byte(`"newApiToken":`)) {
+			t.Fatalf("%s 返回状态异常或泄露敏感字段，HTTP %d", name, res.StatusCode)
+		}
+		return res.Body
+	}
+	const retained = `{"adapter":"newapi","enabled":true,"newApiUserId":"42"}`
+	call("provider", retained, 200)
+	call("provider", `{"adapter":"newapi","enabled":true,"newApiUserId":"43","newApiToken":"fixture-new"}`, 200)
+	call("provider", `{"adapter":"newapi","enabled":false,"newApiUserId":"42","newApiToken":""}`, 200)
+	call("provider", `{"adapter":"sub2api","newApiToken":"fixture-new"}`, 422)
+	call("test", `{"adapter":"newapi","newApiUserId":"43"}`, 422)
+	call("test", `{"adapter":"newapi","newApiUserId":"42","newApiToken":""}`, 422)
+	var result balance.Result
+	if json.Unmarshal(call("test", retained, 200), &result) != nil || len(result.Wallets) != 1 ||
+		result.Wallets[0].Total != "0" || result.Usage == nil || result.Usage.Used != "0.7" {
+		t.Fatal("测试接口应返回换算后的余额和用量")
+	}
+	for _, name := range []string{"providers", "balances"} {
+		var snapshot balance.Snapshot
+		if json.Unmarshal(call(name, "", 200), &snapshot) != nil || len(snapshot.Providers) != 1 {
+			t.Fatal("无法读取供应商快照")
+		}
+		row := snapshot.Providers[0]
+		if !row.NewAPITokenConfigured || row.Config.NewAPIUserID != "42" || row.State.Result != nil {
+			t.Fatal("测试和校验不得改写已保存的令牌、账户或余额状态")
+		}
+	}
+}
+
 func TestManagementMenuDescribesBalancePanel(t *testing.T) {
 	resources, err := resourceRoutes()
 	if err != nil {

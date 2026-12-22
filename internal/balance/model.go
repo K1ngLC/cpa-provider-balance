@@ -122,28 +122,35 @@ type Window struct {
 	ResetsAt  string   `json:"resetsAt,omitempty"`
 }
 
+type AccountUsage struct {
+	Currency     string  `json:"currency"`
+	Used         Decimal `json:"used"`
+	RequestCount string  `json:"requestCount"`
+}
+
 type Result struct {
-	Kind                  string   `json:"kind"`
-	Wallets               []Wallet `json:"wallets,omitempty"`
-	Quota                 *Window  `json:"quota,omitempty"`
-	Windows               []Window `json:"windows,omitempty"`
-	Rates                 []Window `json:"rates,omitempty"`
-	Available             *bool    `json:"available,omitempty"`
-	Plan                  string   `json:"plan,omitempty"`
-	Status                string   `json:"status,omitempty"`
-	ExpiresAt             string   `json:"expiresAt,omitempty"`
-	SubscriptionRemaining *Decimal `json:"subscriptionRemaining,omitempty"`
-	Unlimited             bool     `json:"unlimited,omitempty"`
-	Low                   bool     `json:"low,omitempty"`
+	Kind                  string        `json:"kind"`
+	Wallets               []Wallet      `json:"wallets,omitempty"`
+	Quota                 *Window       `json:"quota,omitempty"`
+	Windows               []Window      `json:"windows,omitempty"`
+	Rates                 []Window      `json:"rates,omitempty"`
+	Available             *bool         `json:"available,omitempty"`
+	Plan                  string        `json:"plan,omitempty"`
+	Status                string        `json:"status,omitempty"`
+	ExpiresAt             string        `json:"expiresAt,omitempty"`
+	SubscriptionRemaining *Decimal      `json:"subscriptionRemaining,omitempty"`
+	Usage                 *AccountUsage `json:"usage,omitempty"`
+	Unlimited             bool          `json:"unlimited,omitempty"`
+	Low                   bool          `json:"low,omitempty"`
 }
 
 type State struct {
-	Status    string    `json:"status"`
-	Result    *Result   `json:"result,omitempty"`
+	Status    string     `json:"status"`
+	Result    *Result    `json:"result,omitempty"`
 	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
 	CheckedAt *time.Time `json:"checkedAt,omitempty"`
 	NextAt    *time.Time `json:"nextAt,omitempty"`
-	Error     string    `json:"error,omitempty"`
+	Error     string     `json:"error,omitempty"`
 }
 
 var (

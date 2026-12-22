@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Alert, Input, InputNumber, Select, Switch } from 'ant-design-vue';
+import { Alert, Checkbox, Input, InputNumber, Select, Switch } from 'ant-design-vue';
 
-import type { Adapter, CustomConfig, Provider, ProviderConfig } from './model';
-import { adapterNames, emptyCustom, parseHeaderLines, sub2URL } from './model';
+import type { Adapter, CustomConfig, Provider, ProviderInput } from './model';
+import { adapterNames, emptyCustom, newAPISiteURL, parseHeaderLines, readNewAPI, sub2URL } from './model';
 
 const props = defineProps<{ row: Provider; defaultInterval: number }>();
 const emit = defineEmits<{ changed: [] }>();
@@ -13,13 +13,17 @@ const enabled = ref(initial.enabled);
 const adapter = ref<Adapter>(initial.adapter ?? '');
 const interval = ref(initial.intervalMinutes ?? 0);
 const endpoint = ref(initial.endpoint ?? '');
+const newApiUserId = ref(initial.newApiUserId ?? '');
+const newApiToken = ref('');
+const clearToken = ref(false);
 const keySource = ref(initial.keyEnv ? 'env' : 'cpa');
 const keyRef = ref(initial.keyRef || '');
 const keyEnv = ref(initial.keyEnv || '');
 const custom = ref<CustomConfig>({ ...emptyCustom(), ...initial.custom });
 const headers = ref(Object.entries(initial.custom?.headers ?? {})
   .map(([k, v]) => k + ': ' + v).join('\n'));
-const requiresKey = computed(() => adapter.value !== 'custom' || custom.value.auth !== 'none');
+const requiresKey = computed(() => adapter.value !== 'newapi' &&
+  (adapter.value !== 'custom' || custom.value.auth !== 'none'));
 const adapters = Object.entries(adapterNames).map(([value, label]) => ({ value, label }));
 const keys = computed(() => [
   { value: '', label: '首个可用 Key' },
@@ -41,18 +45,25 @@ const kinds = [
 const methods = ['GET', 'POST'].map(value => ({ label: value, value }));
 watch(adapter, (value) => {
   endpoint.value = value === initial.adapter ? initial.endpoint ?? '' : '';
+  newApiToken.value = '';
+  clearToken.value = false;
   if (!value) enabled.value = false;
 });
-watch([alias, enabled, adapter, interval, endpoint, keySource, keyRef, keyEnv, custom, headers],
+watch(clearToken, value => { if (value) newApiToken.value = ''; });
+watch(enabled, value => { if (value) clearToken.value = false; });
+watch([alias, enabled, adapter, interval, endpoint, newApiUserId, newApiToken, clearToken, keySource, keyRef, keyEnv, custom, headers],
   () => emit('changed'), { deep: true });
 
-function read(): ProviderConfig {
-  const cfg: ProviderConfig = { alias: alias.value.trim(), enabled: enabled.value, adapter: adapter.value };
+function read(): ProviderInput {
+  const cfg: ProviderInput = { alias: alias.value.trim(), enabled: enabled.value, adapter: adapter.value };
   if (!adapter.value) return { ...cfg, enabled: false };
   if (!Number.isInteger(interval.value) || interval.value < 0 || interval.value > 1440) {
     throw new Error('请输入 0 至 1440 的整数作为刷新间隔。');
   }
   cfg.intervalMinutes = interval.value;
+  if (adapter.value === 'newapi') {
+    return readNewAPI(cfg, props.row, newApiUserId.value, endpoint.value, newApiToken.value, clearToken.value);
+  }
   if (requiresKey.value) {
     if (keySource.value === 'env') {
       if (!keyEnv.value.trim()) throw new Error('请填写环境变量名。');
@@ -90,7 +101,25 @@ defineExpose({ read });
     </label>
     <p v-if="!adapter" class="hint">手动选择适配器后才能查询。保存为“未配置”会停止该供应商的定时查询。</p>
     <template v-else>
-      <label v-if="adapter !== 'deepseek'" class="field"><span>查询 URL</span>
+      <template v-if="adapter === 'newapi'">
+        <label class="field"><span>站点地址</span>
+          <Input v-model:value="endpoint" :placeholder="newAPISiteURL(row.baseUrl)" allow-clear />
+          <small>留空时自动去掉 Base URL 末尾的 /v1。手动填写时请使用同源的站点地址。</small>
+        </label>
+        <label class="field"><span>用户 ID</span>
+          <Input v-model:value="newApiUserId" inputmode="numeric" :maxlength="19" placeholder="令牌所属账户的数字 ID" autocomplete="off" />
+        </label>
+        <div class="field">
+          <label for="newapi-token">安全令牌</label>
+          <Input.Password id="newapi-token" v-model:value="newApiToken" :disabled="clearToken" autocomplete="new-password"
+            :placeholder="row.newApiTokenConfigured ? '已设置，留空保留原令牌' : '填写系统访问令牌'" />
+          <small>在 NewAPI「个人设置 → 安全设置」生成系统访问令牌。更换站点地址或用户 ID 后请重新填写。</small>
+          <Checkbox v-if="row.newApiTokenConfigured" v-model:checked="clearToken" :disabled="enabled">
+            保存时清除安全令牌{{ enabled ? '（请先停用查询）' : '' }}
+          </Checkbox>
+        </div>
+      </template>
+      <label v-else-if="adapter !== 'deepseek'" class="field"><span>查询 URL</span>
         <Input v-model:value="endpoint" :placeholder="adapter === 'sub2api' ? sub2URL(row.baseUrl) : 'https://api.example.com/account/balance'" allow-clear />
         <small>{{ adapter === 'sub2api' ? '留空时使用上方默认地址。' : '' }}仅允许与 Base URL 同源的地址，不能含查询参数。</small>
       </label>

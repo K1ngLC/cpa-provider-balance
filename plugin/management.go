@@ -140,8 +140,8 @@ func handle(req managementRequest) managementResponse {
 		}
 	case "test", "provider":
 		var body struct {
-			ID     string                  `json:"id"`
-			Config *balance.ProviderConfig `json:"config"`
+			ID     string                 `json:"id"`
+			Config *balance.ProviderInput `json:"config"`
 		}
 		if !decode(req.Body, &body) || body.ID == "" || body.Config == nil {
 			return problem(400, "供应商查询设置格式错误")
@@ -150,7 +150,7 @@ func handle(req managementRequest) managementResponse {
 			err = svc.Validate(body.ID, *body.Config)
 			if err == nil {
 				// 由面板向 v8 写入单个节点，避免在管理回调内同步等待自身重载。
-				return jsonResponse(200, body.Config)
+				return jsonResponse(200, body.Config.ProviderConfig)
 			}
 		} else {
 			var result *balance.Result

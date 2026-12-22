@@ -41,6 +41,13 @@ function progress(window: Allowance) {
         </dl>
       </div>
     </div>
+    <div v-if="result.usage" class="block">
+      <h3>账户用量</h3>
+      <dl class="fields">
+        <div><dt>累计用量</dt><dd>{{ amount(result.usage.used) }} {{ result.usage.currency }}</dd></div>
+        <div><dt>累计请求次数</dt><dd>{{ amount(result.usage.requestCount) }}</dd></div>
+      </dl>
+    </div>
     <div v-if="result.kind === 'subscription' || result.plan || result.expiresAt" class="block">
       <h3>{{ result.kind === 'subscription' ? '订阅信息' : '套餐信息' }}</h3>
       <dl class="fields">

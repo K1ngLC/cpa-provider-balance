@@ -7,7 +7,7 @@
 - 自动同步 CPA 中的上游 API Key 供应商，排除 OAuth 凭证。
 - 相同 Base URL 的供应商自动合并，支持名称搜索和分页展示。
 - 主页面按币种显示总余额，保留两位小数。点击「详情」查看完整余额、订阅额度、用量和到期时间。
-- 内置 Sub2API 和 DeepSeek 适配器，支持为每个供应商单独配置自定义余额查询接口。
+- 内置 Sub2API、DeepSeek 和 NewAPI 适配器，支持为每个供应商单独配置自定义余额查询接口。
 - 支持手动刷新和定时查询，可设置刷新间隔、请求超时及并发数。
 - 支持低余额邮件提醒，可按币种设置阈值、限制每家供应商的提醒次数，并自定义邮件内容。
 
@@ -32,3 +32,4 @@ https://raw.githubusercontent.com/K1ngLC/cpa-plugins/refs/heads/main/registry.js
 如果 CPA 使用其他端口，打开插件配置，在 `management-origin` 中填写实际地址，例如 `http://127.0.0.1:18317`，然后保存。
 
 Docker 部署请填写容器内部端口。使用反向代理时，请填写 CPA 自身的监听端口。
+

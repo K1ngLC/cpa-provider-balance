@@ -21,9 +21,10 @@ const manualCooldown = 5 * time.Second
 
 type ProviderView struct {
 	Provider
-	Config            ProviderConfig `json:"config"`
-	State             State          `json:"state"`
-	NotificationError string         `json:"notificationError,omitempty"`
+	Config                ProviderConfig `json:"config"`
+	NewAPITokenConfigured bool           `json:"newApiTokenConfigured,omitempty"`
+	State                 State          `json:"state"`
+	NotificationError     string         `json:"notificationError,omitempty"`
 }
 
 type Snapshot struct {
@@ -245,7 +246,12 @@ func (s *Service) Snapshot() Snapshot {
 		for i := range p.Keys {
 			p.Keys[i].secret = ""
 		}
-		out.Providers = append(out.Providers, ProviderView{Provider: p, Config: cfg, State: state, NotificationError: entry.notice.lastError})
+		tokenConfigured := cfg.Adapter == AdapterNewAPI && cfg.NewAPIToken != ""
+		cfg.NewAPIToken = ""
+		out.Providers = append(out.Providers, ProviderView{
+			Provider: p, Config: cfg, State: state, NotificationError: entry.notice.lastError,
+			NewAPITokenConfigured: tokenConfigured,
+		})
 	}
 	slices.SortFunc(out.Providers, func(a, b ProviderView) int {
 		if c := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
@@ -259,7 +265,37 @@ func (s *Service) Snapshot() Snapshot {
 	return out
 }
 
-func (s *Service) Validate(id string, cfg ProviderConfig) error {
+func sameNewAPIEndpoint(provider Provider, old, next ProviderConfig) bool {
+	oldSite, oldErr := endpointFor(provider, old)
+	nextSite, nextErr := endpointFor(provider, next)
+	return oldErr == nil && nextErr == nil && oldSite.String() == nextSite.String()
+}
+
+// 省略令牌仅允许复用同一供应商、站点和用户的配置。显式空串表示清除。
+func (s *Service) resolveProviderLocked(provider Provider, input ProviderInput) (ProviderConfig, error) {
+	cfg := input.ProviderConfig
+	switch {
+	case cfg.Adapter != AdapterNewAPI:
+		if input.NewAPIToken != nil {
+			return ProviderConfig{}, errors.New("只有 NewAPI 可以设置安全令牌")
+		}
+		cfg.NewAPIToken = ""
+	case input.NewAPIToken != nil:
+		cfg.NewAPIToken = *input.NewAPIToken
+	default:
+		saved := s.config.Providers[provider.ID]
+		if saved.Adapter != AdapterNewAPI || saved.NewAPIToken == "" {
+			return ProviderConfig{}, errors.New("请填写 NewAPI 安全令牌")
+		}
+		if saved.NewAPIUserID != cfg.NewAPIUserID || !sameNewAPIEndpoint(provider, saved, cfg) {
+			return ProviderConfig{}, errors.New("更换 NewAPI 用户 ID 或站点地址后，请重新填写安全令牌")
+		}
+		cfg.NewAPIToken = saved.NewAPIToken
+	}
+	return cfg, ValidateProvider(provider, cfg)
+}
+
+func (s *Service) Validate(id string, input ProviderInput) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -269,10 +305,11 @@ func (s *Service) Validate(id string, cfg ProviderConfig) error {
 	if entry == nil {
 		return ErrMissingProvider
 	}
-	return ValidateProvider(entry.provider, cfg)
+	_, err := s.resolveProviderLocked(entry.provider, input)
+	return err
 }
 
-func (s *Service) Test(ctx context.Context, id string, cfg ProviderConfig) (*Result, error) {
+func (s *Service) Test(ctx context.Context, id string, input ProviderInput) (*Result, error) {
 	s.mu.Lock()
 	entry := s.rows[id]
 	switch {
@@ -289,9 +326,10 @@ func (s *Service) Test(ctx context.Context, id string, cfg ProviderConfig) (*Res
 		s.mu.Unlock()
 		return nil, ErrCooldown
 	}
-	cfg.Enabled = true
+	input.Enabled = true
 	provider := entry.provider
-	if err := ValidateProvider(provider, cfg); err != nil {
+	cfg, err := s.resolveProviderLocked(provider, input)
+	if err != nil {
 		s.mu.Unlock()
 		return nil, err
 	}

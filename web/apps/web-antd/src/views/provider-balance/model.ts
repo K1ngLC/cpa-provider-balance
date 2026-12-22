@@ -1,4 +1,4 @@
-export type Adapter = '' | 'sub2api' | 'deepseek' | 'custom';
+export type Adapter = '' | 'sub2api' | 'deepseek' | 'newapi' | 'custom';
 
 export interface NotificationSettings {
   method: 'off' | 'email';
@@ -111,8 +111,11 @@ export interface ProviderConfig {
   keyEnv?: string;
   endpoint?: string;
   intervalMinutes?: number;
+  newApiUserId?: string;
   custom?: CustomConfig;
 }
+
+export type ProviderInput = ProviderConfig & { newApiToken?: string };
 
 export interface Wallet {
   currency: string;
@@ -142,6 +145,7 @@ export interface BalanceResult {
   expiresAt?: string;
   unlimited?: boolean;
   subscriptionRemaining?: string;
+  usage?: { currency: string; used: string; requestCount: string };
   low?: boolean;
 }
 
@@ -161,6 +165,7 @@ export interface Provider {
   groups: { provider: string; name: string; disabled?: boolean }[];
   keys: { ref: string; label: string; disabled?: boolean }[];
   config: ProviderConfig;
+  newApiTokenConfigured?: boolean;
   notificationError?: string;
   state: {
     status: QueryStatus;
@@ -182,6 +187,7 @@ export const adapterNames: Record<Adapter, string> = {
   '': '未配置',
   sub2api: 'Sub2API',
   deepseek: 'DeepSeek',
+  newapi: 'NewAPI',
   custom: '自定义',
 };
 
@@ -257,6 +263,37 @@ export function paginateProviders(rows: Provider[], requested: number) {
   const start = (page - 1) * providerPageSize;
   const end = Math.min(start + providerPageSize, rows.length);
   return { page, first: end ? start + 1 : 0, last: end, rows: rows.slice(start, end) };
+}
+
+export function newAPISiteURL(base: string) {
+  return base.replace(/\/+$/, '').replace(/\/v1$/i, '');
+}
+
+export function readNewAPI(
+  config: ProviderConfig, row: Provider, userID: string, site: string, token: string, clear: boolean,
+): ProviderInput {
+  const newApiUserId = userID.trim();
+  if (!/^[1-9]\d{0,18}$/.test(newApiUserId) || BigInt(newApiUserId) > 9223372036854775807n) {
+    throw new Error('请输入有效的正整数 NewAPI 用户 ID。');
+  }
+  const endpoint = site.trim();
+  const settings: ProviderInput = {
+    adapter: 'newapi', alias: config.alias ?? '', enabled: config.enabled,
+    intervalMinutes: config.intervalMinutes ?? 0, endpoint, newApiUserId,
+  };
+  if (clear) {
+    if (settings.enabled) throw new Error('清除安全令牌前请先停用查询。');
+    settings.newApiToken = '';
+  } else if (token) {
+    if (!/^[!-~]{1,4096}$/.test(token)) throw new Error('请只填写安全令牌，不要包含空格或 Bearer 前缀。');
+    settings.newApiToken = token;
+  } else if (row.config.adapter !== 'newapi' || !row.newApiTokenConfigured) {
+    throw new Error('请填写 NewAPI 安全令牌。');
+  } else if (row.config.newApiUserId !== newApiUserId ||
+    newAPISiteURL(row.config.endpoint || row.baseUrl) !== newAPISiteURL(endpoint || row.baseUrl)) {
+    throw new Error('更换 NewAPI 用户 ID 或站点地址后，请重新填写安全令牌。');
+  }
+  return settings;
 }
 
 export function sub2URL(base: string) {

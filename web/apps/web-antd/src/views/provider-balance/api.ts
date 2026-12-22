@@ -1,13 +1,16 @@
 import type {
-  AlertSettings, BalanceResult, EmailInput, General, NotificationSettings, ProviderConfig, Snapshot,
+  AlertSettings, BalanceResult, EmailInput, General, NotificationSettings, ProviderConfig, ProviderInput, Snapshot,
 } from './model';
 
 const plugin = '/v0/management/plugins/cpa-provider-balance/';
 const config = '/v8/management/config/plugins/configs/cpa-provider-balance/balance/';
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
     super(message);
+    this.status = status;
   }
 }
 
@@ -42,10 +45,17 @@ export function createAPI(getKey: () => string) {
     sync: () => request<Snapshot>(plugin + 'sync', 'POST'),
     refresh: () => request<{ queued: number }>(plugin + 'refresh', 'POST'),
     refreshOne: (id: string) => request<{ queued: number }>(plugin + 'refresh-one', 'POST', { id }),
-    test: (id: string, settings: ProviderConfig) => request<BalanceResult>(plugin + 'test', 'POST', { id, config: settings }),
-    async saveProvider(id: string, settings: ProviderConfig) {
+    test: (id: string, settings: ProviderInput) => request<BalanceResult>(plugin + 'test', 'POST', { id, config: settings }),
+    async saveProvider(id: string, settings: ProviderInput) {
       const validated = await request<ProviderConfig>(plugin + 'provider', 'POST', { id, config: settings });
-      return request(config + 'providers/' + encodeURIComponent(id), 'PUT', validated);
+      const url = config + 'providers/' + encodeURIComponent(id);
+      if (settings.adapter === 'newapi') {
+        // 校验响应不含令牌。保留时只合并非敏感字段，替换或清除时覆盖整个节点。
+        const method = settings.newApiToken === undefined ? 'PATCH' : 'PUT';
+        await request(url, method, settings);
+      } else {
+        await request(url, 'PUT', validated);
+      }
     },
     readAlerts: () => request<AlertSettings>(plugin + 'alert-settings'),
     async saveNotifications(settings: NotificationSettings) {

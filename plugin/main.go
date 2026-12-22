@@ -13,10 +13,10 @@ import (
 const (
 	pluginID          = "cpa-provider-balance"
 	pluginName        = "供应商余额"
-	pluginVersion     = "1.1.0"
+	pluginVersion     = "1.2.0"
 	pluginAuthor      = "K1ngLC"
 	pluginRepository  = "https://github.com/k1nglc"
-	pluginDescription = "集中查看供应商余额和订阅额度，支持 Sub2API、DeepSeek 和自定义查询接口。"
+	pluginDescription = "集中查看供应商余额和订阅额度，支持 Sub2API、DeepSeek、NewAPI 和自定义查询接口。"
 	apiPrefix         = "/v0/management/plugins/" + pluginID + "/"
 	resourcePrefix    = "/v0/resource/plugins/" + pluginID + "/"
 )
