@@ -147,7 +147,8 @@ defineExpose({ read });
         </label>
         <label v-else class="field"><span>查询 Key</span>
           <Select v-model:value="keyRef" :options="keys" aria-label="查询 Key" />
-          <small>{{ keys.length === 1 ? '此分组未配置 Key，可选独立环境变量或无鉴权查询。' : '合并的分组使用一个 Key 查询。' }}</small>
+          <small v-if="keys.length === 1">此分组未配置 Key，可选独立环境变量或无鉴权查询。</small>
+          <small v-else-if="row.groups.length > 1">合并的分组使用一个 Key 查询。</small>
         </label>
       </template>
       <label class="field"><span>刷新间隔（分钟）</span>

@@ -116,6 +116,10 @@ func parseGroups(body []byte) (map[string][]apiKeyGroup, error) {
 }
 
 func ParseProviders(r io.Reader) ([]Provider, error) {
+	return parseProviders(r, true)
+}
+
+func parseProviders(r io.Reader, merge bool) ([]Provider, error) {
 	const capBytes = 2 << 20
 	raw, err := io.ReadAll(io.LimitReader(r, capBytes+1))
 	if err != nil || len(raw) > capBytes {
@@ -133,6 +137,7 @@ func ParseProviders(r io.Reader) ([]Provider, error) {
 	slices.Sort(names)
 	rows := make([]Provider, 0)
 	indices := make(map[string]int)
+	duplicates := make(map[string]bool)
 	groupCount, keyCount := 0, 0
 	for _, category := range names {
 		if strings.EqualFold(category, "oauth") || strings.EqualFold(category, "access") {
@@ -161,13 +166,16 @@ func ParseProviders(r io.Reader) ([]Provider, error) {
 				key = "missing\x00" + category + "\x00" + name + "\x00" + strconv.Itoa(groupIndex)
 			}
 			index, exists := indices[key]
-			if !exists {
+			if exists && !merge {
+				duplicates[key] = true
+			}
+			if !exists || !merge {
 				index = len(rows)
 				indices[key] = index
 				rows = append(rows, Provider{ID: id("base", key), Name: name, BaseURL: base, Keys: []KeyOption{}})
 			}
 			if len(rows) > MaxProviders {
-				return nil, errors.New("去重后的供应商超过数量限制")
+				return nil, errors.New("供应商超过数量限制")
 			}
 			row := &rows[index]
 			row.Groups = append(row.Groups, Group{Provider: category, Name: name, Disabled: record.Disabled})
@@ -189,5 +197,36 @@ func ParseProviders(r io.Reader) ([]Provider, error) {
 			}
 		}
 	}
+	if len(duplicates) > 0 {
+		assignGroupIDs(rows, duplicates)
+	}
 	return rows, nil
+}
+
+// 独占地址的供应商沿用原配置。仅拆分的分组需要独立标识，避免共用凭证。
+func assignGroupIDs(rows []Provider, duplicates map[string]bool) {
+	groupCounts := make(map[string]int)
+	for i := range rows {
+		row := &rows[i]
+		if duplicates[row.BaseURL] {
+			row.ID = id("group", row.BaseURL, row.Groups[0].Provider, row.Name)
+			groupCounts[row.ID]++
+		}
+	}
+	seen := make(map[string]int)
+	for i := range rows {
+		row := &rows[i]
+		if groupCounts[row.ID] < 2 {
+			continue
+		}
+		// 同名分组用排序后的 Key 引用区分，仅完全相同的记录需要顺序号。
+		refs := make([]string, len(row.Keys))
+		for j, key := range row.Keys {
+			refs[j] = key.Ref
+		}
+		slices.Sort(refs)
+		key := id(row.ID, strings.Join(refs, ","))
+		row.ID = id(key, strconv.Itoa(seen[key]))
+		seen[key]++
+	}
 }

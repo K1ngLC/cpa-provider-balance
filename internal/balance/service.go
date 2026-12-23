@@ -119,7 +119,7 @@ func (s *Service) Reconfigure(config Settings) {
 	}
 	oldAddress, _ := managementEndpoint(s.config.managementOrigin)
 	newAddress, _ := managementEndpoint(config.managementOrigin)
-	if oldAddress != newAddress {
+	if oldAddress != newAddress || mergeSameBaseURL(s.config.General) != mergeSameBaseURL(config.General) {
 		if s.syncing != nil {
 			s.syncing.cancel()
 			s.syncing = nil
@@ -137,8 +137,7 @@ func (s *Service) Reconfigure(config Settings) {
 		if s.config.Notifications != config.Notifications || s.config.Email != config.Email {
 			entry.notice.stop()
 			oldNotice, newNotice := s.config.Notifications, config.Notifications
-			if oldNotice.Method != newNotice.Method || oldNotice.Threshold != newNotice.Threshold ||
-				oldNotice.Currency != newNotice.Currency {
+			if oldNotice.Method != newNotice.Method || oldNotice.Threshold != newNotice.Threshold {
 				entry.notice.sent = 0
 			}
 		}
@@ -221,7 +220,7 @@ func (s *Service) replaceRowsLocked(rows []Provider) error {
 func (s *Service) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := Snapshot{General: s.config.General, SyncedAt: s.syncedAt, Providers: make([]ProviderView, 0, len(s.rows))}
+	out := Snapshot{General: defaults(s.config.General), SyncedAt: s.syncedAt, Providers: make([]ProviderView, 0, len(s.rows))}
 	now := time.Now().UTC()
 	for id, entry := range s.rows {
 		cfg := s.config.Providers[id]
@@ -514,6 +513,7 @@ func (s *Service) Sync(ctx context.Context, credential string) error {
 		s.mu.Unlock()
 		return ErrCooldown
 	}
+	merge := mergeSameBaseURL(s.config.General)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	stop := context.AfterFunc(s.ctx, cancel)
 	current := &providerSync{cancel: cancel}
@@ -524,15 +524,18 @@ func (s *Service) Sync(ctx context.Context, credential string) error {
 	defer s.wg.Done()
 	defer stop()
 	defer cancel()
-	rows, err := s.fetchProviders(ctx, address, credential)
+	rows, err := s.fetchProviders(ctx, address, credential, merge)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return ErrClosed
 	}
-	// 配置重载期间发出的旧请求不能覆盖新地址的供应商列表。
+	// 地址或合并方式变更前发出的请求不能覆盖新的供应商列表。
 	if s.syncing != current {
+		if merge != mergeSameBaseURL(s.config.General) {
+			return errors.New("供应商合并方式已变更，请重新同步供应商列表")
+		}
 		return errors.New("管理 API 地址已变更，请重新同步供应商列表")
 	}
 	s.syncing = nil
@@ -542,7 +545,7 @@ func (s *Service) Sync(ctx context.Context, credential string) error {
 	return s.replaceRowsLocked(rows)
 }
 
-func (s *Service) fetchProviders(ctx context.Context, address, credential string) ([]Provider, error) {
+func (s *Service) fetchProviders(ctx context.Context, address, credential string, merge bool) ([]Provider, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, errors.New("无法创建配置读取请求")
@@ -564,7 +567,7 @@ func (s *Service) fetchProviders(ctx context.Context, address, credential string
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("读取 API Key 配置失败，管理 API 返回 HTTP %d", resp.StatusCode)
 	}
-	return ParseProviders(resp.Body)
+	return parseProviders(resp.Body, merge)
 }
 
 func managementEndpoint(raw string) (string, error) {

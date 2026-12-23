@@ -2,7 +2,6 @@ export type Adapter = '' | 'sub2api' | 'deepseek' | 'newapi' | 'custom';
 
 export interface NotificationSettings {
   method: 'off' | 'email';
-  currency: string;
   threshold: string;
   maxPerEpisode: number;
   subject: string;
@@ -32,18 +31,16 @@ export const templateFields = [
   { token: '[amount]', label: '当前金额' },
 ];
 
-export function renderPreview(template: string, currency: string) {
+export function renderPreview(template: string) {
   const sample: Record<string, string> = {
-    '[name]': '示例供应商', '[url]': 'https://api.example.com', '[amount]': '2.50 ' + currency,
+    '[name]': '示例供应商', '[url]': 'https://api.example.com', '[amount]': '2.50 USD',
   };
   return template.replace(/\[(?:name|url|amount)\]/g, (key) => sample[key]!);
 }
 
 export function readNotifications(input: NotificationSettings): NotificationSettings {
-  const currency = input.currency.trim().toUpperCase();
   const threshold = input.threshold.trim();
   const subject = input.subject.trim();
-  if (!/^[A-Z][A-Z0-9_-]{1,11}$/.test(currency)) throw new Error('请填写有效币种，例如 USD 或 CNY。');
   if (!/^\d+(\.\d+)?$/.test(threshold) || threshold.length > 72) throw new Error('请输入非负的金额阈值。');
   if (!Number.isInteger(input.maxPerEpisode) || input.maxPerEpisode < 1 || input.maxPerEpisode > 20) {
     throw new Error('通知次数须为 1 至 20 之间的整数。');
@@ -53,7 +50,7 @@ export function readNotifications(input: NotificationSettings): NotificationSett
   for (const token of (subject + '\n' + input.body).match(/\[[a-zA-Z_][a-zA-Z0-9_]*\]/g) ?? []) {
     if (!templateFields.some(field => field.token === token)) throw new Error('未知变量 ' + token + '，请使用下方的变量按钮。');
   }
-  return { ...input, currency, threshold, subject };
+  return { ...input, threshold, subject };
 }
 
 export function readEmail(input: EmailSettings, saved: AlertSettings, password: string, clear: boolean): EmailInput {
@@ -85,6 +82,7 @@ export interface General {
   intervalMinutes: number;
   timeoutSeconds: number;
   concurrency: number;
+  mergeSameBaseUrl: boolean;
 }
 
 export interface CustomConfig {
@@ -201,7 +199,7 @@ export const statusNames: Record<QueryStatus, string> = {
   error: '查询失败',
 };
 
-export const defaultGeneral: General = { intervalMinutes: 30, timeoutSeconds: 10, concurrency: 3 };
+export const defaultGeneral: General = { intervalMinutes: 30, timeoutSeconds: 10, concurrency: 3, mergeSameBaseUrl: true };
 
 export function emptyCustom(): CustomConfig {
   return { method: 'GET', auth: 'bearer', resultKind: 'wallet', currency: 'USD' };

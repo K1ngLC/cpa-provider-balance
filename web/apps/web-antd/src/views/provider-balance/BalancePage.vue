@@ -5,7 +5,7 @@ import { useVbenForm, z } from '@vben-core/form-ui';
 import { useVbenDrawer } from '@vben-core/popup-ui';
 import { useVbenVxeGrid } from '@vben/plugins/vxe-table';
 import { updatePreferences, usePreferences } from '@vben/preferences';
-import { Alert, Button, Input, Pagination, Spin } from 'ant-design-vue';
+import { Alert, Button, Input, Pagination, Spin, Switch } from 'ant-design-vue';
 import {
   ArrowRight, Bell, CircleHelp, ClipboardList, Database, KeyRound, ListFilter, LogOut, Mail, Moon,
   RefreshCw, Search, Settings2, Sun, WalletCards,
@@ -33,6 +33,7 @@ const refreshAllBusy = ref(false);
 const pendingMessage = ref('');
 const rows = ref<Provider[]>([]);
 const general = ref<General>(defaultGeneral);
+const mergeDraft = ref(defaultGeneral.mergeSameBaseUrl);
 const syncedAt = ref('');
 const search = ref('');
 const page = ref(1);
@@ -140,7 +141,7 @@ const [Grid] = useVbenVxeGrid<Provider>({
 function installSnapshot(snapshot: Snapshot, current: number) {
   if (current !== session || !signedIn.value) return;
   rows.value = snapshot.providers;
-  general.value = snapshot.general;
+  general.value = { ...defaultGeneral, ...snapshot.general };
   syncedAt.value = snapshot.syncedAt ?? '';
 }
 
@@ -247,7 +248,7 @@ function planPoll(delay = rows.value.some(running) ? 1800 : 20_000) {
     try {
       if (!loading.value && document.visibilityState === 'visible') {
         await read(current);
-        if (syncedAt.value && Date.now() - Date.parse(syncedAt.value) >= 5 * 60_000) await sync(false);
+        if (!syncedAt.value || Date.now() - Date.parse(syncedAt.value) >= 5 * 60_000) await sync(false);
       }
     } catch (err) {
       if (!loseSession(err, current)) syncError.value = errorText(err);
@@ -411,8 +412,10 @@ async function submitAlerts(action: AlertPanel | 'test') {
 
 function openGeneral() {
   generalError.value = '';
+  const { mergeSameBaseUrl, ...refreshSettings } = general.value;
+  mergeDraft.value = mergeSameBaseUrl;
   generalApi.open();
-  void generalForm.setValues({ ...general.value }, false, false);
+  void generalForm.setValues(refreshSettings, false, false);
 }
 
 async function saveGeneral() {
@@ -423,14 +426,15 @@ async function saveGeneral() {
   try {
     const check = await generalForm.validate();
     if (!check.valid) return;
-    const settings = await generalForm.getValues<General>();
-    await api.saveGeneral(settings);
+    const refreshSettings = await generalForm.getValues<Omit<General, 'mergeSameBaseUrl'>>();
+    const mergeChanged = mergeDraft.value !== general.value.mergeSameBaseUrl;
+    await api.saveGeneral({ ...refreshSettings, mergeSameBaseUrl: mergeDraft.value });
     if (current !== session) return;
     generalBusy.value = false;
     await generalApi.close();
-    notice('全局刷新设置已保存。');
+    notice('全局设置已保存。');
     await read(current);
-    if (current === session && !syncedAt.value) await sync(false);
+    if (current === session && (mergeChanged || !syncedAt.value)) await sync(false);
   } catch (err) {
     if (!loseSession(err, current)) generalError.value = errorText(err);
   } finally {
@@ -608,7 +612,7 @@ onBeforeUnmount(() => {
           </template>
           <div class="registry-foot">
             <span><span class="live-dot" :class="{ muted: !syncedAt }"></span> {{ syncedAt ? '列表同步于 ' + dateText(syncedAt) : '列表尚未同步' }}</span>
-            <span>相同 Base URL 已合并 · {{ active }} 个已启用查询</span>
+            <span>{{ general.mergeSameBaseUrl ? '相同 Base URL 已合并' : '相同 Base URL 分开展示' }} · {{ active }} 个已启用查询</span>
           </div>
         </section>
         <p class="page-note">总余额栏仅显示钱包金额。订阅和 Key 额度可在详情中查看。</p>
@@ -636,7 +640,7 @@ onBeforeUnmount(() => {
           <p>{{ detail.config.enabled ? '启用后可刷新此供应商。' : '在设置中选择适配器，再启用查询。' }}</p>
         </div>
         <section class="block">
-          <h3>已合并的供应商分组</h3>
+          <h3>{{ detail.groups.length > 1 ? '已合并的供应商分组' : '供应商分组' }}</h3>
           <ul class="group-list">
             <li v-for="(group, i) in detail.groups" :key="i">
               <span>{{ group.name }}</span><small>{{ group.provider }}{{ group.disabled ? ' · 已停用' : '' }}</small>
@@ -647,7 +651,7 @@ onBeforeUnmount(() => {
       <p v-else class="hint">该供应商已从当前列表移除。</p>
     </DetailsDrawer>
 
-    <SettingsDrawer title="供应商查询设置" description="独立配置此 Base URL 的余额接口" header-class="drawer-header" content-class="drawer-content" footer-class="drawer-footer">
+    <SettingsDrawer title="供应商查询设置" description="配置此供应商的余额查询接口" header-class="drawer-header" content-class="drawer-content" footer-class="drawer-footer">
       <QuerySettings v-if="configRow" :key="configRow.id" ref="form" :row="configRow" :default-interval="general.intervalMinutes"
         @changed="configChanged" />
       <Alert v-if="drawerError" type="error" :message="drawerError" show-icon class="drawer-message" />
@@ -684,8 +688,13 @@ onBeforeUnmount(() => {
       </template>
     </EmailDrawer>
 
-    <GeneralDrawer title="全局刷新设置" description="配置定时查询的默认间隔、超时与并发" header-class="drawer-header" content-class="drawer-content" footer-class="drawer-footer">
+    <GeneralDrawer title="全局设置" description="配置定时查询和供应商合并方式" header-class="drawer-header" content-class="drawer-content" footer-class="drawer-footer">
       <GeneralForm />
+      <div class="row-title mb-4">
+        <div><strong>合并相同 Base URL</strong><p>关闭后各分组独立查询。首次拆分的分组需要单独配置，重新开启可恢复原合并设置。</p></div>
+        <Switch v-model:checked="mergeDraft" :disabled="generalBusy" aria-label="合并相同 Base URL"
+          checked-children="开启" un-checked-children="关闭" />
+      </div>
       <Alert type="info" message="旧版配置首次通过管理接口保存时会迁移为 v8 格式。请先备份。" show-icon />
       <Alert v-if="generalError" type="error" :message="generalError" show-icon class="drawer-message" />
       <template #footer>

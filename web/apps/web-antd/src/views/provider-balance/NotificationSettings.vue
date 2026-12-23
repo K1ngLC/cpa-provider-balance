@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue';
+import { nextTick, reactive, ref, watch } from 'vue';
 import { Alert, Input, InputNumber, Select } from 'ant-design-vue';
 
 import type { AlertSettings } from './model';
@@ -12,7 +12,6 @@ const methods = [{ label: '关闭通知', value: 'off' }, { label: '邮箱通知
 const subject = ref<HTMLInputElement>();
 const body = ref<HTMLTextAreaElement>();
 const selected = ref<'subject' | 'body'>('body');
-const currency = computed(() => form.currency.trim().toUpperCase());
 watch(form, () => emit('changed'));
 
 async function insert(token: string) {
@@ -44,17 +43,13 @@ defineExpose({
     <Alert v-if="form.method === 'off'" type="info" show-icon message="关闭后保留已保存的通知规则。" />
     <template v-else>
       <Alert v-if="!saved.passwordConfigured" type="warning" show-icon message="请先在「邮箱设置」中配置发件账号和收件邮箱。" />
-      <div class="two-up">
-        <label class="field"><span>金额阈值</span>
-          <Input v-model:value="form.threshold" inputmode="decimal" :maxlength="72" :disabled="disabled" placeholder="例如 10.00" />
-        </label>
-        <label class="field"><span>币种</span>
-          <Input v-model:value="form.currency" :disabled="disabled" :maxlength="12" placeholder="USD / CNY" />
-        </label>
-      </div>
+      <label class="field"><span>金额阈值</span>
+        <Input v-model:value="form.threshold" inputmode="decimal" :maxlength="72" :disabled="disabled" placeholder="例如 10.00" />
+        <small>任一余额或剩余额度小于等于阈值时自动发信。各币种直接比较数值，不换算汇率。</small>
+      </label>
       <label class="field"><span>每家供应商的通知次数</span>
         <InputNumber v-model:value="form.maxPerEpisode" :min="1" :max="20" :precision="0" :disabled="disabled" />
-        <small>查询到同币种余额或剩余额度小于等于阈值时立即发信。每次刷新最多发送一次，恢复到阈值以上后重新计数。</small>
+        <small>每次刷新最多发送一封，邮件显示最低金额及币种。所有金额恢复到阈值以上后重新计数。</small>
       </label>
       <hr>
       <label class="field"><span>邮件主题</span>
@@ -76,8 +71,8 @@ defineExpose({
       </div>
       <section class="mail-preview" aria-label="通知预览">
         <small>邮件预览 · 示例数据</small>
-        <strong>{{ renderPreview(form.subject, currency) }}</strong>
-        <p>{{ renderPreview(form.body, currency) }}</p>
+        <strong>{{ renderPreview(form.subject) }}</strong>
+        <p>{{ renderPreview(form.body) }}</p>
       </section>
     </template>
   </div>

@@ -25,14 +25,14 @@ const (
 )
 
 type General struct {
-	IntervalMinutes int `json:"intervalMinutes" yaml:"intervalMinutes"`
-	TimeoutSeconds  int `json:"timeoutSeconds" yaml:"timeoutSeconds"`
-	Concurrency     int `json:"concurrency" yaml:"concurrency"`
+	IntervalMinutes  int   `json:"intervalMinutes" yaml:"intervalMinutes"`
+	TimeoutSeconds   int   `json:"timeoutSeconds" yaml:"timeoutSeconds"`
+	Concurrency      int   `json:"concurrency" yaml:"concurrency"`
+	MergeSameBaseURL *bool `json:"mergeSameBaseUrl" yaml:"mergeSameBaseUrl"`
 }
 
 type NotificationSettings struct {
 	Method        string  `json:"method" yaml:"method"`
-	Currency      string  `json:"currency" yaml:"currency"`
 	Threshold     Decimal `json:"threshold" yaml:"threshold"`
 	MaxPerEpisode int     `json:"maxPerEpisode" yaml:"maxPerEpisode"`
 	Subject       string  `json:"subject" yaml:"subject"`
@@ -108,15 +108,18 @@ func defaults(g General) General {
 	if g.Concurrency == 0 {
 		g.Concurrency = 3
 	}
+	merge := mergeSameBaseURL(g)
+	g.MergeSameBaseURL = &merge
 	return g
+}
+
+func mergeSameBaseURL(g General) bool {
+	return g.MergeSameBaseURL == nil || *g.MergeSameBaseURL
 }
 
 func defaultNotifications(n NotificationSettings) NotificationSettings {
 	if n.Method == "" {
 		n.Method = "off"
-	}
-	if n.Currency == "" {
-		n.Currency = "USD"
 	}
 	if n.Threshold == "" {
 		n.Threshold = "10"

@@ -162,10 +162,15 @@ func handle(req managementRequest) managementResponse {
 	case "alert-settings":
 		return jsonResponse(200, svc.AlertSettings())
 	case "notifications":
-		var settings balance.NotificationSettings
-		if !decode(req.Body, &settings) {
+		// 兼容旧面板提交的币种，校验响应只返回当前支持的字段。
+		var input struct {
+			balance.NotificationSettings
+			LegacyCurrency string `json:"currency"`
+		}
+		if !decode(req.Body, &input) {
 			return problem(400, "通知设置格式错误")
 		}
+		settings := input.NotificationSettings
 		err = svc.ValidateAlert(settings)
 		if err == nil {
 			return jsonResponse(200, settings)
@@ -187,6 +192,9 @@ func handle(req managementRequest) managementResponse {
 		var general balance.General
 		if !decode(req.Body, &general) {
 			return problem(400, "全局设置格式错误")
+		}
+		if general.MergeSameBaseURL == nil {
+			general.MergeSameBaseURL = svc.Snapshot().General.MergeSameBaseURL
 		}
 		err = balance.ValidateGeneral(general)
 		if err == nil {

@@ -26,9 +26,6 @@ func ValidateNotifications(n NotificationSettings) error {
 	if n.Method != "email" && n.Method != "off" {
 		return errors.New("请选择关闭通知或邮箱通知")
 	}
-	if unit(n.Currency) == "" || unit(n.Currency) != n.Currency {
-		return errors.New("请填写大写币种代码，例如 USD")
-	}
 	if len(n.Threshold) > 72 || !thresholdPattern.MatchString(string(n.Threshold)) {
 		return errors.New("金额阈值必须是大于或等于 0 的十进制数")
 	}
@@ -214,36 +211,45 @@ func (state *notificationState) stop() {
 	state.lastError = ""
 }
 
-// 同一币种有多项余额时只按最低金额提醒一次，不把请求频率等非金额限制当作余额。
-func notificationAmount(result *Result, currency string) *Decimal {
-	var amount *Decimal
-	consider := func(value *Decimal) {
-		if value != nil && (amount == nil || ratio(*value).Cmp(ratio(*amount)) < 0) {
-			amount = value
+type noticeAmount struct {
+	value    Decimal
+	currency string
+}
+
+// 币种留空时直接比较所有金额，保留最低值对应的单位。请求频率等限制不参与比较。
+func notificationCandidate(result *Result, currency string) *noticeAmount {
+	var amount *noticeAmount
+	consider := func(value *Decimal, unit string) {
+		if value == nil || (currency != "" && currency != unit) {
+			return
+		}
+		if amount == nil || ratio(*value).Cmp(ratio(amount.value)) < 0 {
+			amount = &noticeAmount{value: *value, currency: unit}
 		}
 	}
 	for i := range result.Wallets {
-		if result.Wallets[i].Currency == currency {
-			consider(&result.Wallets[i].Total)
-		}
+		consider(&result.Wallets[i].Total, result.Wallets[i].Currency)
 	}
-	if q := result.Quota; q != nil && q.Currency == currency {
-		consider(q.Remaining)
+	if q := result.Quota; q != nil {
+		consider(q.Remaining, q.Currency)
 	}
 	if result.Kind == "subscription" && !result.Unlimited {
-		if currency == "USD" {
-			consider(result.SubscriptionRemaining)
-		}
+		consider(result.SubscriptionRemaining, "USD")
 		for _, window := range result.Windows {
-			if window.Currency == currency {
-				consider(window.Remaining)
-			}
+			consider(window.Remaining, window.Currency)
 		}
 	}
 	return amount
 }
 
-func renderNotification(n NotificationSettings, name, base string, amount Decimal) (string, string) {
+func notificationAmount(result *Result, currency string) *Decimal {
+	if amount := notificationCandidate(result, currency); amount != nil {
+		return &amount.value
+	}
+	return nil
+}
+
+func renderNotification(n NotificationSettings, name, base string, amount noticeAmount) (string, string) {
 	safe := func(s string) string {
 		return strings.Map(func(r rune) rune {
 			if r < 32 || r == 127 {
@@ -252,7 +258,11 @@ func renderNotification(n NotificationSettings, name, base string, amount Decima
 			return r
 		}, s)
 	}
-	replace := strings.NewReplacer("[name]", safe(name), "[url]", safe(base), "[amount]", string(amount)+" "+n.Currency)
+	formattedAmount := string(amount.value)
+	if amount.currency != "" {
+		formattedAmount += " " + amount.currency
+	}
+	replace := strings.NewReplacer("[name]", safe(name), "[url]", safe(base), "[amount]", formattedAmount)
 	return replace.Replace(n.Subject), replace.Replace(n.Body)
 }
 
@@ -262,12 +272,12 @@ func (s *Service) checkNotificationLocked(entry *providerEntry, result *Result) 
 	if n.Method != "email" || result == nil {
 		return
 	}
-	amount := notificationAmount(result, n.Currency)
+	amount := notificationCandidate(result, "")
 	if amount == nil {
 		return
 	}
 	state := &entry.notice
-	if ratio(*amount).Cmp(ratio(n.Threshold)) > 0 {
+	if ratio(amount.value).Cmp(ratio(n.Threshold)) > 0 {
 		state.stop()
 		state.sent = 0
 		return
