@@ -111,6 +111,7 @@ type AlertSettings struct {
 	Notifications      NotificationSettings `json:"notifications"`
 	Email              EmailSettings        `json:"email"`
 	PasswordConfigured bool                 `json:"passwordConfigured"`
+	PersistenceError   string               `json:"persistenceError,omitempty"`
 }
 
 func (s *Service) AlertSettings() AlertSettings {
@@ -119,7 +120,10 @@ func (s *Service) AlertSettings() AlertSettings {
 	e := s.config.Email
 	configured := e.Password != ""
 	e.Password = ""
-	return AlertSettings{Notifications: s.config.Notifications, Email: e, PasswordConfigured: configured}
+	return AlertSettings{
+		Notifications: s.config.Notifications, Email: e,
+		PasswordConfigured: configured, PersistenceError: s.notices.lastError,
+	}
 }
 
 func (s *Service) ValidateAlert(n NotificationSettings) error {
@@ -194,13 +198,13 @@ func (s *Service) TestEmail(ctx context.Context, input EmailInput) error {
 }
 
 type notificationState struct {
-	sent      int
 	pending   *mailJob
 	lastError string
 }
 
 type mailJob struct {
-	cancel context.CancelFunc
+	cancel           context.CancelFunc
+	queryFingerprint string
 }
 
 func (state *notificationState) stop() {
@@ -267,7 +271,7 @@ func renderNotification(n NotificationSettings, name, base string, amount notice
 }
 
 // 只在查询成功、结果仍属于当前配置时调用。发送不占用余额查询的并发名额。
-func (s *Service) checkNotificationLocked(entry *providerEntry, result *Result) {
+func (s *Service) checkNotificationLocked(entry *providerEntry, result *Result, key string) {
 	n := s.config.Notifications
 	if n.Method != "email" || result == nil {
 		return
@@ -276,23 +280,38 @@ func (s *Service) checkNotificationLocked(entry *providerEntry, result *Result) 
 	if amount == nil {
 		return
 	}
+	providerID := entry.provider.ID
 	state := &entry.notice
 	if ratio(amount.value).Cmp(ratio(n.Threshold)) > 0 {
 		state.stop()
-		state.sent = 0
+		s.notices.forget(providerID)
+		s.notices.flush()
 		return
 	}
-	if state.pending != nil || state.sent >= n.MaxPerEpisode {
+	cfg := s.config.Providers[providerID]
+	query := notificationQueryFingerprint(entry.provider, cfg, key)
+	rule := notificationRuleFingerprint(n)
+	// 环境变量中的凭证可能在两次供应商同步之间变更。
+	if state.pending != nil && state.pending.queryFingerprint != query {
+		state.stop()
+	}
+	record := s.notices.records[providerID]
+	if record.QueryFingerprint != query || record.RuleFingerprint != rule {
+		s.notices.forget(providerID)
+		record = notificationRecord{QueryFingerprint: query, RuleFingerprint: rule}
+	}
+	s.notices.flush()
+	if state.pending != nil || record.Sent >= n.MaxPerEpisode {
 		return
 	}
-	name := s.config.Providers[entry.provider.ID].Alias
+	name := cfg.Alias
 	if name == "" {
 		name = entry.provider.Name
 	}
 	subject, body := renderNotification(n, name, entry.provider.BaseURL, *amount)
 	email := s.config.Email
 	ctx, cancel := context.WithCancel(s.ctx)
-	job := &mailJob{cancel: cancel}
+	job := &mailJob{cancel: cancel, queryFingerprint: query}
 	state.pending = job
 	s.wg.Add(1)
 	go func() {
@@ -318,7 +337,11 @@ func (s *Service) checkNotificationLocked(entry *providerEntry, result *Result) 
 			return
 		}
 		state.lastError = ""
-		state.sent++
+		record.Sent++
+		record.LastSentAt = time.Now().UTC()
+		s.notices.records[providerID] = record
+		s.notices.dirty = true
+		s.notices.flush()
 	}()
 }
 

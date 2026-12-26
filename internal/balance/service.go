@@ -70,9 +70,14 @@ type Service struct {
 	mailTesting bool
 	mailTestAt  time.Time
 	sendMail    func(context.Context, EmailSettings, string, string) error
+	notices     notificationStore
 }
 
 func NewService(config Settings) *Service {
+	return newService(config, ".")
+}
+
+func newService(config Settings, storageRoot string) *Service {
 	config.General = defaults(config.General)
 	config.Notifications = defaultNotifications(config.Notifications)
 	config.Email = defaultEmail(config.Email)
@@ -81,7 +86,9 @@ func NewService(config Settings) *Service {
 		rows: make(map[string]*providerEntry), config: config,
 		ctx: ctx, stop: cancel, client: buildClient(20 * time.Second),
 		mailSlots: make(chan struct{}, 3), sendMail: sendSMTP,
+		notices: openNotificationStore(storageRoot, config.managementOrigin),
 	}
+	s.reconcileNotificationsLocked()
 	s.wg.Add(1)
 	go s.run()
 	return s
@@ -120,6 +127,10 @@ func (s *Service) Reconfigure(config Settings) {
 	oldAddress, _ := managementEndpoint(s.config.managementOrigin)
 	newAddress, _ := managementEndpoint(config.managementOrigin)
 	if oldAddress != newAddress || mergeSameBaseURL(s.config.General) != mergeSameBaseURL(config.General) {
+		if oldAddress != newAddress {
+			s.notices.flush()
+			s.notices = openNotificationStore(s.notices.root, config.managementOrigin)
+		}
 		if s.syncing != nil {
 			s.syncing.cancel()
 			s.syncing = nil
@@ -136,10 +147,6 @@ func (s *Service) Reconfigure(config Settings) {
 		prev, next := s.config.Providers[id], config.Providers[id]
 		if s.config.Notifications != config.Notifications || s.config.Email != config.Email {
 			entry.notice.stop()
-			oldNotice, newNotice := s.config.Notifications, config.Notifications
-			if oldNotice.Method != newNotice.Method || oldNotice.Threshold != newNotice.Threshold {
-				entry.notice.sent = 0
-			}
 		}
 		if !equalQuery(prev, next) {
 			clearJob(entry)
@@ -156,6 +163,7 @@ func (s *Service) Reconfigure(config Settings) {
 		}
 	}
 	s.config = config
+	s.reconcileNotificationsLocked()
 	s.scheduleDueLocked(now)
 	s.startLocked()
 }
@@ -168,7 +176,6 @@ func equalQuery(a, b ProviderConfig) bool {
 
 func clearJob(entry *providerEntry) {
 	entry.notice.stop()
-	entry.notice.sent = 0
 	if entry.job != nil {
 		entry.job.cancel()
 		entry.job = nil
@@ -212,6 +219,7 @@ func (s *Service) replaceRowsLocked(rows []Provider) error {
 		}
 	}
 	s.rows, s.syncedAt = next, &now
+	s.reconcileNotificationsLocked()
 	s.scheduleDueLocked(now)
 	s.startLocked()
 	return nil
@@ -471,7 +479,7 @@ func (s *Service) query(j *job, timeout time.Duration) {
 	} else {
 		entry.state.Status, entry.state.Error = "ok", ""
 		entry.state.Result, entry.state.UpdatedAt = result, &now
-		s.checkNotificationLocked(entry, result)
+		s.checkNotificationLocked(entry, result, key)
 	}
 }
 
@@ -599,15 +607,16 @@ func (s *Service) Close() {
 	s.mu.Lock()
 	if !s.closed {
 		s.closed = true
+		// 取消所有子任务，但保留发送中的任务标识，让已被 SMTP 接受的邮件完成计数。
 		s.stop()
-		for _, entry := range s.rows {
-			clearJob(entry)
-		}
 		s.rows = nil
 		s.config = Settings{}
 		s.syncedAt = nil
 	}
 	s.mu.Unlock()
 	s.wg.Wait()
+	s.mu.Lock()
+	s.notices.flush()
+	s.mu.Unlock()
 	s.client.CloseIdleConnections()
 }
